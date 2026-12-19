@@ -20,6 +20,12 @@ from kedyai.tokenizer import (
     ByteBPETokenizer,
 )
 from kedyai.train import main as train_main, save_checkpoint
+from kedyai.wiki_learner import (
+    build_wiki_qa_records,
+    clean_wiki_text,
+    extract_summary,
+    run_continuous_learning,
+)
 
 
 def test_tokenizer_turkish_roundtrip_special_and_io(tmp_path: Path) -> None:
@@ -343,3 +349,110 @@ def test_github_sync_redact_and_routing(tmp_path: Path, monkeypatch: pytest.Monk
     assert rel_meta["mode"] == "github_release"
     assert "download_urls" in rel_meta
     assert [p.name for p in rel_branch_files] == ["tokenizer.json"]
+
+
+def test_wiki_text_cleaning_summary_and_qa() -> None:
+    raw = (
+        "Jüpiter, Güneş sistemindeki en büyük gezegendir. "
+        "Bir gaz devidir ve kütlesi diğer gezegenlerin toplamından büyüktür.\n\n"
+        "== Atmosfer ==\n"
+        "Jüpiter atmosferi çoğunlukla hidrojen ve helyumdan oluşur.\n\n"
+        "== Kaynakça ==\n"
+        "Buradaki kaynakça satırları temizlenmelidir.\n"
+    )
+    cleaned = clean_wiki_text(raw)
+    assert "== Atmosfer ==" not in cleaned
+    assert "Kaynakça" not in cleaned
+    assert "temizlenmelidir" not in cleaned
+    assert "hidrojen ve helyumdan" in cleaned
+
+    summary = extract_summary(cleaned, max_chars=200)
+    assert "Jüpiter" in summary
+    assert len(summary) <= 200
+
+    records = build_wiki_qa_records([{"title": "Jüpiter", "summary": summary}])
+    assert len(records) == 2
+    assert records[0]["messages"][1]["content"] == "Jüpiter nedir?"
+    assert records[0]["messages"][2]["content"] == summary
+
+
+def test_continuous_wiki_learning_two_rounds_and_resume(tmp_path: Path) -> None:
+    out_dir = tmp_path / "wiki_run"
+    round_batches = [
+        [
+            {
+                "pageid": 101,
+                "title": "Kuantum Bilgisayar",
+                "text": "Kuantum bilgisayar, kübit adı verilen birimleri kullanarak karmaşık hesaplamaları hızlandıran modern bir hesaplama sistemidir. Klasik bitlerden farklı olarak süperpozisyon ilkesini kullanır.",
+                "summary": "Kuantum bilgisayar, kübit adı verilen birimleri kullanarak karmaşık hesaplamaları hızlandıran modern bir hesaplama sistemidir.",
+            },
+            {
+                "pageid": 102,
+                "title": "İstanbul Boğazı",
+                "text": "İstanbul Boğazı, Karadeniz ile Marmara Denizi'ni birbirine bağlayan ve Asya ile Avrupa kıtalarını ayıran doğal bir su yoludur. Tarih boyunca önemli bir deniz ticaret güzergahı olmuştur.",
+                "summary": "İstanbul Boğazı, Karadeniz ile Marmara Denizi'ni birbirine bağlayan doğal bir su yoludur.",
+            },
+        ],
+        [
+            # Bilerek tekrar edilen bir başlık (atılmalı) + bir yeni başlık
+            {
+                "pageid": 101,
+                "title": "Kuantum Bilgisayar",
+                "text": "Tekrar eden metin.",
+                "summary": "Tekrar eden özet.",
+            },
+            {
+                "pageid": 103,
+                "title": "Güneş Enerjisi",
+                "text": "Güneş enerjisi, Güneş'ten gelen ışınım enerjisinin elektrik veya ısı enerjisine dönüştürülmesiyle elde edilen yenilenebilir ve temiz bir enerji kaynağıdır.",
+                "summary": "Güneş enerjisi, Güneş ışınımından elektrik veya ısı üreten yenilenebilir bir enerji kaynağıdır.",
+            },
+        ],
+    ]
+    call_idx = {"n": 0}
+
+    def fake_fetcher(n: int, exclude: set[str], topics: list[str]) -> list[dict]:
+        idx = min(call_idx["n"], len(round_batches) - 1)
+        call_idx["n"] += 1
+        return list(round_batches[idx])
+
+    # 1. çalıştırma (1 tur)
+    res1 = run_continuous_learning(
+        out_dir=out_dir,
+        size="nano",
+        vocab_size=340,
+        rounds=1,
+        articles_per_round=2,
+        pretrain_steps=2,
+        sft_steps=2,
+        batch_size=2,
+        sleep_sec=0.0,
+        article_fetcher=fake_fetcher,
+    )
+    assert res1["completed_rounds"] == 1
+    assert res1["total_learned_titles"] == 2
+    assert (out_dir / "checkpoint.pt").exists()
+    assert (out_dir / "tokenizer.json").exists()
+    assert (out_dir / "learned_articles.jsonl").exists()
+    vocab_after_r1 = ByteBPETokenizer.load(out_dir / "tokenizer.json").vocab_size
+
+    # 2. çalıştırma (kaldığı yerden devam + 1 tur daha; aynı tokenizer korunmalı ve çift başlık atılmalı)
+    res2 = run_continuous_learning(
+        out_dir=out_dir,
+        size="nano",
+        vocab_size=500,  # resume olduğu için görmezden gelinmeli
+        rounds=1,
+        articles_per_round=2,
+        pretrain_steps=2,
+        sft_steps=2,
+        batch_size=2,
+        sleep_sec=0.0,
+        article_fetcher=fake_fetcher,
+    )
+    assert res2["completed_rounds"] == 1
+    assert res2["total_new_articles"] == 1  # Kuantum Bilgisayar atıldı, sadece Güneş Enerjisi eklendi
+    assert res2["total_learned_titles"] == 3
+    assert ByteBPETokenizer.load(out_dir / "tokenizer.json").vocab_size == vocab_after_r1
+    ckpt = torch.load(out_dir / "checkpoint.pt", map_location="cpu", weights_only=True)
+    assert ckpt["mode"] == "wiki_continuous"
+    assert ckpt["step"] == 8

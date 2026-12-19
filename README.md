@@ -47,12 +47,15 @@ c:\kedyai\
 │   ├── model.py          # KedyConfig, RMSNorm, RoPE, CausalSelfAttention, SwiGLU, KedyLLM
 │   ├── dataset.py        # PretrainDataset, ChatSFTDataset, sohbet şablonu
 │   ├── train.py          # Ön-eğitim ve SFT eğitim betiği (AMP + cosine LR destekli)
-│   └── chat.py           # Etkileşimli terminal sohbet arayüzü
+│   ├── chat.py           # Etkileşimli terminal sohbet arayüzü
+│   ├── github_sync.py    # Güvenli arka plan GitHub checkpoint senkronizasyonu
+│   └── wiki_learner.py   # Canlı Türkçe Vikipedi sürekli öğrenme motoru
 ├── data\
 │   ├── sample_pretrain.txt   # Başlangıç Türkçe ön-eğitim metni
 │   └── sample_chat.jsonl     # Başlangıç Türkçe sohbet veri seti (100 diyalog)
 ├── notebooks\
-│   └── kedyai_colab.ipynb    # Google Colab GPU eğitim defteri
+│   ├── kedyai_colab.ipynb            # Temel Google Colab GPU eğitim defteri
+│   └── kedyai_wiki_continuous.ipynb  # Ayrıntılı rehber + canlı Vikipedi sürekli öğrenme defteri
 ├── tests\
 │   └── test_kedyai.py        # Birim ve duman (smoke) testleri
 ├── requirements.txt
@@ -135,6 +138,18 @@ Daha akıcı ve bilgili bir model eğitmek için [notebooks/kedyai_colab.ipynb](
 3. İsteğe bağlı olarak HuggingFace `datasets` ile büyük Türkçe metin/sohbet verisi hazırla.
 4. Ön-eğitim ve SFT hücrelerini çalıştır.
 5. Çıkan `checkpoint.pt` ve `tokenizer.json` dosyalarını indirip yerelde `kedyai.chat` ile kullan!
+
+---
+
+## Sürekli Türkçe Vikipedi Öğrenme (Yeni Defter)
+
+Canlı Türkçe Vikipedi (`tr.wikipedia.org`) bağlantısıyla KedyAI'nın her turda daha önce okumadığı yeni makaleler çekip öğrenmesi (deneyim tekrarı + otomatik Vikipedi soru-cevap SFT + 60 sn GitHub otomatik yedekleme) için en başında ayrıntılı rehber bulunan [notebooks/kedyai_wiki_continuous.ipynb](notebooks/kedyai_wiki_continuous.ipynb) defterini kullanabilirsin.
+
+Yerelde komut satırından denemek için:
+```powershell
+.\.venv\Scripts\python.exe -m kedyai.wiki_learner --test-fetch --topics "yapay zeka,kediler"
+.\.venv\Scripts\python.exe -m kedyai.wiki_learner --size nano --rounds 3 --articles-per-round 5 --pretrain-steps 20 --sft-steps 20
+```
 
 ---
 

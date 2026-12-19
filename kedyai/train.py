@@ -274,6 +274,10 @@ def main(argv: list[str] | None = None) -> None:
     if tok_path.exists():
         tokenizer = ByteBPETokenizer.load(tok_path)
         print(f"Tokenizer yüklendi: {tok_path} (sözlük boyutu: {tokenizer.vocab_size})")
+        # Çıktı klasöründe de eşleşen tokenizer.json başlangıçta bulunsun (erken kesintide kaybolmasın)
+        out_tok_init = out_dir / "tokenizer.json"
+        if not out_tok_init.exists():
+            tokenizer.save(out_tok_init)
     else:
         if args.resume:
             raise FileNotFoundError(
