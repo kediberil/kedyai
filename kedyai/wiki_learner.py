@@ -197,7 +197,7 @@ def fetch_random_articles(
     count: int,
     exclude_titles: set[str] | None = None,
     min_chars: int = 220,
-    max_attempts: int = 6,
+    max_attempts: int = 12,
 ) -> list[dict]:
     """Türkçe Vikipedi'den rastgele, daha önce öğrenilmemiş temiz makaleler çeker."""
     seen = set(exclude_titles) if exclude_titles is not None else set()
@@ -245,30 +245,33 @@ def fetch_topic_articles(
     rand.shuffle(shuffled)
 
     candidate_pageids: list[int] = []
-    per_topic = max(5, (count * 2) // max(1, len(shuffled)) + 2)
+    per_topic = max(6, min(20, (count * 2) // max(1, len(shuffled)) + 3))
+    target_candidates = max(count * 3, count + 20)
 
-    for topic in shuffled:
-        if len(candidate_pageids) >= count * 3:
+    for pass_idx in range(2):
+        if len(candidate_pageids) >= target_candidates:
             break
-        # Farklı turlarda hep aynı ilk sonuçlar gelmesin diye arama kaydırması kullan
-        offset = rand.choice([0, 0, 5, 10, 15, 20])
-        search_data = _wiki_api_get(
-            {
-                "action": "query",
-                "list": "search",
-                "srnamespace": 0,
-                "srsearch": topic,
-                "srlimit": min(20, per_topic),
-                "sroffset": offset,
-                "format": "json",
-            }
-        )
-        hits = search_data.get("query", {}).get("search", [])
-        for hit in hits:
-            title = str(hit.get("title", "")).strip()
-            pid = hit.get("pageid")
-            if title and pid and title not in seen and int(pid) not in candidate_pageids:
-                candidate_pageids.append(int(pid))
+        for topic in shuffled:
+            if len(candidate_pageids) >= target_candidates:
+                break
+            offset = rand.choice([0, 5, 10, 20, 35, 50]) if pass_idx == 0 else rand.choice([15, 30, 60, 90])
+            search_data = _wiki_api_get(
+                {
+                    "action": "query",
+                    "list": "search",
+                    "srnamespace": 0,
+                    "srsearch": topic,
+                    "srlimit": per_topic,
+                    "sroffset": offset,
+                    "format": "json",
+                }
+            )
+            hits = search_data.get("query", {}).get("search", [])
+            for hit in hits:
+                title = str(hit.get("title", "")).strip()
+                pid = hit.get("pageid")
+                if title and pid and title not in seen and int(pid) not in candidate_pageids:
+                    candidate_pageids.append(int(pid))
 
     collected: list[dict] = []
     # MediaWiki extracts tek seferde en fazla 20 sayfa döndürür
@@ -373,11 +376,13 @@ def _train_phase(
     amp_dtype: torch.dtype,
     use_scaler: bool,
     seed: int,
+    grad_accum: int = 1,
 ) -> tuple[float, float]:
-    """Tek bir ön-eğitim veya SFT turunu çalıştırır ve (son_train_loss, val_loss) döndürür."""
+    """Tek bir ön-eğitim veya SFT turunu (gradyan biriktirme destekli) çalıştırır."""
     if steps <= 0 or len(dataset) == 0:
         return 0.0, 0.0
 
+    grad_accum = max(1, int(grad_accum))
     train_ds, val_ds = split_dataset(dataset, seed=seed)
     train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=False)
     val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, drop_last=False)
@@ -395,23 +400,31 @@ def _train_phase(
             pg["lr"] = cur_lr
 
         optimizer.zero_grad(set_to_none=True)
-        x, y = next(train_iter)
-        x = x.to(device)
-        y = y.to(device)
+        step_loss = 0.0
 
-        with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-            _, loss = model(x, y)
-            assert loss is not None
+        for _ in range(grad_accum):
+            x, y = next(train_iter)
+            x = x.to(device)
+            y = y.to(device)
 
-        last_loss = float(loss.item())
+            with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                _, loss = model(x, y)
+                assert loss is not None
+                scaled_loss = loss / grad_accum
+
+            step_loss += float(loss.item()) / grad_accum
+            if use_scaler:
+                scaler.scale(scaled_loss).backward()
+            else:
+                scaled_loss.backward()
+
+        last_loss = step_loss
         if use_scaler:
-            scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             scaler.step(optimizer)
             scaler.update()
         else:
-            loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
 
@@ -420,16 +433,16 @@ def _train_phase(
 
 
 @torch.no_grad()
-def _preview_topic_answer(
+def _preview_prompt_answer(
     model: KedyLLM,
     tokenizer: ByteBPETokenizer,
-    title: str,
+    user_prompt: str,
     device: torch.device,
 ) -> str:
     prompt = format_chat_prompt(
         [
             {"role": "system", "content": DEFAULT_SYSTEM},
-            {"role": "user", "content": f"{title} nedir?"},
+            {"role": "user", "content": user_prompt},
         ],
         add_generation_prompt=True,
     )
@@ -438,7 +451,7 @@ def _preview_topic_answer(
     out = model.generate(
         idx,
         max_new_tokens=48,
-        temperature=0.5,
+        temperature=0.45,
         top_k=30,
         top_p=0.9,
         repetition_penalty=1.1,
@@ -453,15 +466,18 @@ def _preview_topic_answer(
 def run_continuous_learning(
     out_dir: str | Path = "checkpoints/wiki",
     size: str = "micro",
-    vocab_size: int = 2048,
-    rounds: int = 10,
-    articles_per_round: int = 15,
+    vocab_size: int = 4096,
+    rounds: int = 50,
+    articles_per_round: int = 30,
+    seed_articles: int = 60,
     topics: list[str] | None = None,
-    pretrain_steps: int = 150,
-    sft_steps: int = 80,
+    pretrain_steps: int = 120,
+    sft_steps: int = 100,
     batch_size: int = 8,
-    lr: float = 4e-4,
-    sft_lr: float = 2e-4,
+    grad_accum: int = 2,
+    base_chat_repeat: int = 2,
+    lr: float = 3e-4,
+    sft_lr: float = 1.5e-4,
     base_pretrain: str | Path = "data/sample_pretrain.txt",
     base_chat: str | Path = "data/sample_chat.jsonl",
     seed: int = 42,
@@ -471,8 +487,10 @@ def run_continuous_learning(
     """Sürekli Türkçe Vikipedi öğrenme döngüsünü çalıştırır.
 
     - `rounds == 0` verilirse kullanıcı durdurana (`KeyboardInterrupt`) kadar sürer.
-    - Durdurulduğunda mevcut ağırlıkları atomik olarak kaydeder; tekrar başlatıldığında
-      kaldığı `checkpoint.pt`, `tokenizer.json` ve `learned_articles.jsonl` ile devam eder.
+    - İlk kurulumda `seed_articles` kadar başlangıç Vikipedi makalesiyle zengin Türkçe BPE
+      sözlüğü oluşturur; sonraki turlarda veya oturumlarda aynı sabit sözlükle devam eder.
+    - `base_chat_repeat` ile temel Türkçe sohbet örneklerini (selamlaşma, kimlik vb.) her turda
+      güçlü tutar ve felaket unutmasını (catastrophic forgetting) önler.
     """
     set_seed(seed)
     rng = random.Random(seed)
@@ -507,10 +525,33 @@ def run_continuous_learning(
             return fetch_topic_articles(topic_list, count=n, exclude_titles=set(learned_titles), rng=rng)
         return fetch_random_articles(count=n, exclude_titles=set(learned_titles))
 
+    def _append_articles_to_disk(arts: list[dict], round_no: int) -> tuple[str, list[dict]]:
+        chunk_text = "\n\n".join(f"{a['title']}\n{a['text']}" for a in arts)
+        with open(corpus_path, "a", encoding="utf-8") as f:
+            f.write(chunk_text + "\n\n")
+
+        qa_recs = build_wiki_qa_records(arts, system_prompt=DEFAULT_SYSTEM)
+        with open(wiki_sft_path, "a", encoding="utf-8") as f:
+            for rec in qa_recs:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with open(log_path, "a", encoding="utf-8") as f:
+            for art in arts:
+                entry = {
+                    "round": round_no,
+                    "timestamp": now_iso,
+                    "pageid": art.get("pageid", 0),
+                    "title": art["title"],
+                    "chars": len(art["text"]),
+                }
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        return chunk_text, qa_recs
+
     print(
         f"KedyAI Sürekli Vikipedi Öğrenme | Cihaz: {device} | "
         f"Daha önce öğrenilen makale: {len(learned_titles)} | "
-        f"Konular: {topic_list if topic_list else 'Rastgele Türkçe Vikipedi'}",
+        f"Konu sayısı: {len(topic_list) if topic_list else 'Rastgele Türkçe Vikipedi'}",
         flush=True,
     )
 
@@ -534,7 +575,7 @@ def run_continuous_learning(
         best_val_loss = float(ckpt.get("best_val_loss", float("inf")))
         print(
             f"Kaldığı yerden devam ediliyor: {ckpt_path} "
-            f"(parametre={model.num_parameters():,}, önceki adım={total_steps})",
+            f"(parametre={model.num_parameters():,}, vocab={tokenizer.vocab_size}, önceki adım={total_steps})",
             flush=True,
         )
 
@@ -548,8 +589,12 @@ def run_continuous_learning(
             t_round = time.perf_counter()
             print(f"\n========== TUR {round_idx}{f'/{rounds}' if rounds > 0 else ''} ==========", flush=True)
 
+            # İlk kez sıfırdan başlıyorsak zengin tokenizer için daha geniş başlangıç paketi çek
+            is_cold_start = tokenizer is None or model is None or config is None
+            fetch_count = max(articles_per_round, seed_articles) if is_cold_start else articles_per_round
+
             try:
-                raw_articles = _fetch(articles_per_round)
+                raw_articles = _fetch(fetch_count)
             except Exception as exc:
                 print(f"[Uyarı] Vikipedi bağlantısı geçici hata verdi: {exc}", flush=True)
                 time.sleep(max(2.0, sleep_sec))
@@ -574,36 +619,20 @@ def run_continuous_learning(
             print(f"Vikipedi'den {len(articles)} yeni makale çekildi:", flush=True)
             print("  " + ", ".join(titles[:8]) + (" ..." if len(titles) > 8 else ""), flush=True)
 
-            # Yeni metinleri, Q&A çiftlerini ve öğrenme günlüğünü diske ekle
-            new_corpus_chunk = "\n\n".join(f"{a['title']}\n{a['text']}" for a in articles)
-            with open(corpus_path, "a", encoding="utf-8") as f:
-                f.write(new_corpus_chunk + "\n\n")
-
-            new_qa_records = build_wiki_qa_records(articles, system_prompt=DEFAULT_SYSTEM)
-            with open(wiki_sft_path, "a", encoding="utf-8") as f:
-                for rec in new_qa_records:
-                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-
-            now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            with open(log_path, "a", encoding="utf-8") as f:
-                for art in articles:
-                    entry = {
-                        "round": round_idx,
-                        "timestamp": now_iso,
-                        "pageid": art.get("pageid", 0),
-                        "title": art["title"],
-                        "chars": len(art["text"]),
-                    }
-                    f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            new_corpus_chunk, new_qa_records = _append_articles_to_disk(articles, round_idx)
 
             # İlk turda model henüz yoksa sabit tokenizer ve modeli oluştur
-            if tokenizer is None or model is None or config is None:
+            if is_cold_start:
                 init_texts = [base_pretrain_text, new_corpus_chunk]
                 for conv in base_chat_convs:
                     for msg in conv:
                         if msg.get("content"):
                             init_texts.append(msg["content"])
-                print(f"İlk tur: Byte-Level BPE tokenizer eğitiliyor (hedef={vocab_size})...", flush=True)
+                print(
+                    f"İlk tur: {len(articles)} başlangıç makalesiyle Byte-Level BPE tokenizer "
+                    f"eğitiliyor (hedef={vocab_size})...",
+                    flush=True,
+                )
                 tokenizer = ByteBPETokenizer()
                 tokenizer.train(init_texts, vocab_size=vocab_size, min_frequency=2)
                 tokenizer.save(tok_path)
@@ -615,6 +644,8 @@ def run_continuous_learning(
                     flush=True,
                 )
 
+            assert tokenizer is not None and model is not None and config is not None
+
             # 1) Deneyim Tekrarlı (Replay) Ön-Eğitim: yeni makaleler + önceki birikimden rastgele parça + temel metin
             replay_parts = [new_corpus_chunk]
             if base_pretrain_text:
@@ -623,7 +654,7 @@ def run_continuous_learning(
                 all_wiki = corpus_path.read_text(encoding="utf-8")
                 wiki_blocks = [b.strip() for b in all_wiki.split("\n\n") if b.strip()]
                 if len(wiki_blocks) > 10:
-                    sample_blocks = rng.sample(wiki_blocks, k=min(25, len(wiki_blocks)))
+                    sample_blocks = rng.sample(wiki_blocks, k=min(40, len(wiki_blocks)))
                     replay_parts.append("\n\n".join(sample_blocks))
 
             round_pretrain_text = "\n\n".join(p for p in replay_parts if p)
@@ -642,19 +673,22 @@ def run_continuous_learning(
                 amp_dtype=amp_dtype,
                 use_scaler=use_scaler,
                 seed=seed + round_idx * 17,
+                grad_accum=grad_accum,
             )
             total_steps += pretrain_steps
 
-            # 2) Sohbet Tazeleme + Yeni Vikipedi Soru-Cevap SFT
+            # 2) Dengeli Sohbet Tazeleme + Yeni Vikipedi Soru-Cevap SFT
             all_wiki_convs = _load_jsonl_messages(wiki_sft_path)
-            recent_wiki_convs = all_wiki_convs[-max(40, len(new_qa_records) * 2) :]
+            recent_wiki_convs = all_wiki_convs[-max(40, len(new_qa_records)) :]
             if len(all_wiki_convs) > len(recent_wiki_convs):
                 older_pool = all_wiki_convs[: -len(recent_wiki_convs)]
-                replay_wiki_convs = rng.sample(older_pool, k=min(30, len(older_pool)))
+                replay_wiki_convs = rng.sample(older_pool, k=min(40, len(older_pool)))
             else:
                 replay_wiki_convs = []
 
-            sft_convs = list(base_chat_convs) + recent_wiki_convs + replay_wiki_convs
+            # Temel selamlaşma ve sohbet örneklerini (sample_chat.jsonl) güçlü tut
+            repeated_base_chat = list(base_chat_convs) * max(1, int(base_chat_repeat))
+            sft_convs = repeated_base_chat + recent_wiki_convs + replay_wiki_convs
             sft_dataset = ChatSFTDataset.from_messages(sft_convs, tokenizer, config.max_seq_len)
 
             sft_train_loss, sft_val_loss = _train_phase(
@@ -668,6 +702,7 @@ def run_continuous_learning(
                 amp_dtype=amp_dtype,
                 use_scaler=use_scaler,
                 seed=seed + round_idx * 31,
+                grad_accum=grad_accum,
             )
             total_steps += sft_steps
 
@@ -676,7 +711,8 @@ def run_continuous_learning(
             save_checkpoint(ckpt_path, model, config, mode="wiki_continuous", step=total_steps, best_val_loss=best_val_loss)
 
             sample_title = titles[0]
-            preview = _preview_topic_answer(model, tokenizer, sample_title, device)
+            greet_preview = _preview_prompt_answer(model, tokenizer, "Merhaba!", device)
+            topic_preview = _preview_prompt_answer(model, tokenizer, f"{sample_title} nedir?", device)
             elapsed = time.perf_counter() - t_round
             completed_rounds += 1
 
@@ -687,7 +723,8 @@ def run_continuous_learning(
                 f"toplam makale: {len(learned_titles)}",
                 flush=True,
             )
-            print(f"  Canlı Test -> '{sample_title} nedir?': {preview}", flush=True)
+            print(f"  Canlı Test (Sohbet) -> 'Merhaba!': {greet_preview}", flush=True)
+            print(f"  Canlı Test (Wiki)   -> '{sample_title} nedir?': {topic_preview}", flush=True)
             print(f"  -> Checkpoint kaydedildi: {ckpt_path}", flush=True)
 
             if sleep_sec > 0 and (rounds == 0 or round_idx < rounds):
@@ -712,19 +749,32 @@ def run_continuous_learning(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="KedyAI sürekli Türkçe Vikipedi öğrenme aracı")
     parser.add_argument("--size", choices=["nano", "micro", "small"], default="micro", help="Model boyutu")
-    parser.add_argument("--vocab-size", type=int, default=2048, help="İlk tur tokenizer sözlük boyutu")
-    parser.add_argument("--rounds", type=int, default=10, help="Kaç tur öğrensin (0 = durdurulana kadar sürekli)")
-    parser.add_argument("--articles-per-round", type=int, default=15, help="Her turda çekilecek yeni Vikipedi makalesi")
+    parser.add_argument("--vocab-size", type=int, default=4096, help="İlk tur tokenizer sözlük boyutu")
+    parser.add_argument("--rounds", type=int, default=50, help="Kaç tur öğrensin (0 = durdurulana kadar sürekli)")
+    parser.add_argument("--articles-per-round", type=int, default=30, help="Her turda çekilecek yeni Vikipedi makalesi")
+    parser.add_argument(
+        "--seed-articles",
+        type=int,
+        default=60,
+        help="İlk kez sıfırdan başlarken zengin sözlük için çekilecek başlangıç makale sayısı",
+    )
     parser.add_argument(
         "--topics",
         default="",
         help="Virgülle ayrılmış öğrenme konuları (boş bırakılırsa rastgele Türkçe Vikipedi)",
     )
-    parser.add_argument("--pretrain-steps", type=int, default=150, help="Her turdaki ön-eğitim adım sayısı")
-    parser.add_argument("--sft-steps", type=int, default=80, help="Her turdaki sohbet/SFT tazeleme adım sayısı")
+    parser.add_argument("--pretrain-steps", type=int, default=120, help="Her turdaki ön-eğitim adım sayısı")
+    parser.add_argument("--sft-steps", type=int, default=100, help="Her turdaki sohbet/SFT tazeleme adım sayısı")
     parser.add_argument("--batch-size", type=int, default=8, help="Batch boyutu")
-    parser.add_argument("--lr", type=float, default=4e-4, help="Ön-eğitim öğrenme hızı")
-    parser.add_argument("--sft-lr", type=float, default=2e-4, help="SFT öğrenme hızı")
+    parser.add_argument("--grad-accum", type=int, default=2, help="Gradyan biriktirme adımı")
+    parser.add_argument(
+        "--base-chat-repeat",
+        type=int,
+        default=2,
+        help="Temel sohbet verisinin (selamlaşma/kimlik) SFT içindeki ağırlık çarpanı",
+    )
+    parser.add_argument("--lr", type=float, default=3e-4, help="Ön-eğitim öğrenme hızı")
+    parser.add_argument("--sft-lr", type=float, default=1.5e-4, help="SFT öğrenme hızı")
     parser.add_argument("--base-pretrain", default="data/sample_pretrain.txt", help="Temel Türkçe metin yolu")
     parser.add_argument("--base-chat", default="data/sample_chat.jsonl", help="Temel sohbet verisi yolu")
     parser.add_argument("--out-dir", default="checkpoints/wiki", help="Checkpoint ve günlük klasörü")
@@ -760,10 +810,13 @@ def main(argv: list[str] | None = None) -> None:
         vocab_size=args.vocab_size,
         rounds=args.rounds,
         articles_per_round=args.articles_per_round,
+        seed_articles=args.seed_articles,
         topics=topics,
         pretrain_steps=args.pretrain_steps,
         sft_steps=args.sft_steps,
         batch_size=args.batch_size,
+        grad_accum=args.grad_accum,
+        base_chat_repeat=args.base_chat_repeat,
         lr=args.lr,
         sft_lr=args.sft_lr,
         base_pretrain=args.base_pretrain,

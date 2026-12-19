@@ -102,9 +102,15 @@ class GitHubAutoSync:
         candidates.sort(key=lambda item: item[0], reverse=True)
         _, best_dir, best_ckpt = candidates[0]
         files: list[Path] = [best_ckpt]
-        tok = best_dir / "tokenizer.json"
-        if tok.is_file():
-            files.append(tok)
+        # Tokenizer ve sürekli öğrenme durum dosyalarını da ekle (oturumlar arası devam için)
+        for extra_name, max_mb in (
+            ("tokenizer.json", 20.0),
+            ("learned_articles.jsonl", 20.0),
+            ("wiki_sft.jsonl", 25.0),
+        ):
+            extra = best_dir / extra_name
+            if extra.is_file() and extra.stat().st_size <= max_mb * 1024 * 1024:
+                files.append(extra)
         return best_dir, files
 
     def _file_signature(self, ckpt_path: Path) -> tuple[str, int, int]:
@@ -238,6 +244,87 @@ class GitHubAutoSync:
                 )
         return download_urls
 
+    def _download_release_asset(self, asset_name: str, dest_path: Path) -> bool:
+        """GitHub Release içindeki bir dosyayı (Private repo dahil) API üzerinden indirir."""
+        tag_enc = urllib.parse.quote(self.release_tag, safe="")
+        release = self._api_request("GET", f"{self._api_base}/releases/tags/{tag_enc}")
+        if not isinstance(release, dict):
+            return False
+
+        asset_id: int | None = None
+        for asset in release.get("assets", []):
+            if isinstance(asset, dict) and asset.get("name") == asset_name:
+                asset_id = int(asset["id"])
+                break
+        if asset_id is None:
+            return False
+
+        url = f"{self._api_base}/releases/assets/{asset_id}"
+        req = urllib.request.Request(
+            url,
+            headers={
+                "Authorization": f"Bearer {self._token}",
+                "Accept": "application/octet-stream",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "KedyAI-AutoSync/1.0",
+            },
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=300) as resp:
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp_dest = dest_path.with_suffix(dest_path.suffix + ".tmp")
+                with open(tmp_dest, "wb") as out_f:
+                    shutil.copyfileobj(resp, out_f)
+                tmp_dest.replace(dest_path)
+            return True
+        except (urllib.error.HTTPError, urllib.error.URLError) as exc:
+            raise RuntimeError(self._redact(f"Release indirme hatası ({asset_name}): {exc}")) from exc
+
+    def restore_latest(self, target_dir: str | Path) -> bool:
+        """GitHub'daki en son kaydedilen checkpoint ve öğrenme günlüğünü `target_dir` içine indirir.
+
+        Colab oturumu sıfırlandığında önceki eğitimden kaldığı yerden devam etmek için kullanılır.
+        Başarılı şekilde `checkpoint.pt` + `tokenizer.json` geri yüklendiyse True döner.
+        """
+        dest = Path(target_dir)
+        dest.mkdir(parents=True, exist_ok=True)
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            stage = Path(tmp) / "weights_clone"
+            res = self._run_git(
+                ["clone", "--depth", "1", "--branch", self.branch, self.repo_url, str(stage)],
+                cwd=Path(tmp),
+                use_auth=True,
+            )
+            if res.returncode != 0:
+                return False
+
+            sync_info_path = stage / "sync_info.json"
+            sync_info: dict = {}
+            if sync_info_path.is_file():
+                try:
+                    sync_info = json.loads(sync_info_path.read_text(encoding="utf-8"))
+                except json.JSONDecodeError:
+                    sync_info = {}
+
+            # Branch içindeki mevcut dosyaları hedef klasöre kopyala
+            for fname in ("checkpoint.pt", "tokenizer.json", "learned_articles.jsonl", "wiki_sft.jsonl"):
+                src = stage / fname
+                if src.is_file():
+                    shutil.copy2(src, dest / fname)
+
+            # Eğer ağırlık Release'teyse (>95 MB) API üzerinden indir
+            if sync_info.get("mode") == "github_release" or not (dest / "checkpoint.pt").is_file():
+                self._download_release_asset("checkpoint.pt", dest / "checkpoint.pt")
+                if not (dest / "tokenizer.json").is_file():
+                    self._download_release_asset("tokenizer.json", dest / "tokenizer.json")
+
+        restored = (dest / "checkpoint.pt").is_file() and (dest / "tokenizer.json").is_file()
+        if restored:
+            self._last_signature = self._file_signature(dest / "checkpoint.pt")
+        return restored
+
     def sync_now(self, force: bool = False) -> bool:
         """Yeni veya değişmiş checkpoint varsa GitHub'a yükler. Yükleme yapıldıysa True döner."""
         with self._lock:
@@ -267,10 +354,11 @@ class GitHubAutoSync:
             }
 
             if use_release:
-                download_urls = self._upload_release_assets(files)
+                release_files = [p for p in files if p.name in ("checkpoint.pt", "tokenizer.json")]
+                download_urls = self._upload_release_assets(release_files)
                 metadata["release_tag"] = self.release_tag
                 metadata["download_urls"] = download_urls
-                # Branch'e yalnızca küçük dosyaları (tokenizer.json) ve indirme bilgisini koy
+                # Branch'e yalnızca küçük dosyaları (tokenizer, günlükler) ve indirme bilgisini koy
                 branch_files = [p for p in files if p.name != "checkpoint.pt"]
                 commit_msg = f"Otomatik KedyAI senkronizasyonu (Release: {self.release_tag}, {timestamp})"
                 self._push_branch_files(branch_files, metadata, commit_msg)

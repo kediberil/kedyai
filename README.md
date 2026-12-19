@@ -141,14 +141,14 @@ Daha akıcı ve bilgili bir model eğitmek için [notebooks/kedyai_colab.ipynb](
 
 ---
 
-## Sürekli Türkçe Vikipedi Öğrenme (Yeni Defter)
+## Sürekli Türkçe Vikipedi Öğrenme (Büyük ve Uzun Eğitim)
 
-Canlı Türkçe Vikipedi (`tr.wikipedia.org`) bağlantısıyla KedyAI'nın her turda daha önce okumadığı yeni makaleler çekip öğrenmesi (deneyim tekrarı + otomatik Vikipedi soru-cevap SFT + 60 sn GitHub otomatik yedekleme) için en başında ayrıntılı rehber bulunan [notebooks/kedyai_wiki_continuous.ipynb](notebooks/kedyai_wiki_continuous.ipynb) defterini kullanabilirsin.
+Canlı Türkçe Vikipedi (`tr.wikipedia.org`) bağlantısıyla KedyAI'nın **50 tur / 1.500+ benzersiz makale** boyunca sürekli öğrenmesi (zengin 4096 sözlük için başlangıç tohumu, deneyim tekrarı, selamlaşma korumalı SFT, 60 sn GitHub otomatik yedekleme ve `restore_latest()` ile oturumlar arası kaldığı yerden devam) için en başında ayrıntılı rehber bulunan [notebooks/kedyai_wiki_continuous.ipynb](notebooks/kedyai_wiki_continuous.ipynb) defterini kullanabilirsin.
 
 Yerelde komut satırından denemek için:
 ```powershell
 .\.venv\Scripts\python.exe -m kedyai.wiki_learner --test-fetch --topics "yapay zeka,kediler"
-.\.venv\Scripts\python.exe -m kedyai.wiki_learner --size nano --rounds 3 --articles-per-round 5 --pretrain-steps 20 --sft-steps 20
+.\.venv\Scripts\python.exe -m kedyai.wiki_learner --size nano --vocab-size 1024 --seed-articles 10 --rounds 3 --articles-per-round 5 --pretrain-steps 20 --sft-steps 20 --grad-accum 1
 ```
 
 ---

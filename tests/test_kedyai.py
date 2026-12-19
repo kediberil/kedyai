@@ -456,3 +456,98 @@ def test_continuous_wiki_learning_two_rounds_and_resume(tmp_path: Path) -> None:
     ckpt = torch.load(out_dir / "checkpoint.pt", map_location="cpu", weights_only=True)
     assert ckpt["mode"] == "wiki_continuous"
     assert ckpt["step"] == 8
+
+
+def test_github_sync_companion_files_and_restore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import subprocess
+
+    watch = tmp_path / "wiki"
+    watch.mkdir()
+    (watch / "checkpoint.pt").write_bytes(b"ckpt-bytes")
+    (watch / "tokenizer.json").write_text('{"v": 1}', encoding="utf-8")
+    (watch / "learned_articles.jsonl").write_text('{"title": "Uzay"}\n', encoding="utf-8")
+    (watch / "wiki_sft.jsonl").write_text('{"messages": []}\n', encoding="utf-8")
+
+    syncer = GitHubAutoSync(
+        github_user="kediberil",
+        github_repo="kedyai",
+        token="ghp_FAKE1234567890",
+        watch_dirs=[watch],
+        branch="weights",
+        interval_sec=60,
+        max_git_file_mb=95.0,
+    )
+
+    found = syncer._find_latest_checkpoint()
+    assert found is not None
+    _, files = found
+    assert [p.name for p in files] == [
+        "checkpoint.pt",
+        "tokenizer.json",
+        "learned_articles.jsonl",
+        "wiki_sft.jsonl",
+    ]
+
+    # restore_latest: Release modunda branch'ten metadata + Release API'den checkpoint.pt indirmeli
+    def fake_run_git(args: list[str], cwd: Path, use_auth: bool = False):
+        stage = Path(args[-1])
+        stage.mkdir(parents=True, exist_ok=True)
+        (stage / "sync_info.json").write_text(json.dumps({"mode": "github_release"}), encoding="utf-8")
+        (stage / "tokenizer.json").write_text('{"v": 2}', encoding="utf-8")
+        (stage / "learned_articles.jsonl").write_text('{"title": "Jüpiter"}\n', encoding="utf-8")
+        return subprocess.CompletedProcess(args=args, returncode=0, stdout="", stderr="")
+
+    downloaded: list[str] = []
+
+    def fake_dl(asset_name: str, dest_path: Path) -> bool:
+        downloaded.append(asset_name)
+        dest_path.write_bytes(b"restored-ckpt")
+        return True
+
+    monkeypatch.setattr(syncer, "_run_git", fake_run_git)
+    monkeypatch.setattr(syncer, "_download_release_asset", fake_dl)
+
+    restored_dir = tmp_path / "restored"
+    assert syncer.restore_latest(restored_dir) is True
+    assert downloaded == ["checkpoint.pt"]
+    assert (restored_dir / "checkpoint.pt").read_bytes() == b"restored-ckpt"
+    assert (restored_dir / "tokenizer.json").read_text(encoding="utf-8") == '{"v": 2}'
+    assert "Jüpiter" in (restored_dir / "learned_articles.jsonl").read_text(encoding="utf-8")
+
+
+def test_wiki_learner_seed_articles_and_grad_accum(tmp_path: Path) -> None:
+    out_dir = tmp_path / "wiki_big"
+    requested_counts: list[int] = []
+
+    def fake_fetcher(n: int, exclude: set[str], topics: list[str]) -> list[dict]:
+        requested_counts.append(n)
+        return [
+            {
+                "pageid": 200 + i,
+                "title": f"Konu {len(exclude) + i}",
+                "text": f"Konu {len(exclude) + i}, modern bilim ve teknoloji alanında önemli bir kavramdır ve Türkçe kaynaklarda ayrıntılı şekilde incelenir.",
+                "summary": f"Konu {len(exclude) + i}, bilim ve teknoloji alanında önemli bir kavramdır.",
+            }
+            for i in range(n)
+        ]
+
+    res = run_continuous_learning(
+        out_dir=out_dir,
+        size="nano",
+        vocab_size=340,
+        rounds=2,
+        articles_per_round=2,
+        seed_articles=4,
+        pretrain_steps=2,
+        sft_steps=2,
+        batch_size=2,
+        grad_accum=2,
+        base_chat_repeat=2,
+        sleep_sec=0.0,
+        article_fetcher=fake_fetcher,
+    )
+    # 1. turda seed_articles=4, 2. turda articles_per_round=2 çekilmeli
+    assert requested_counts == [4, 2]
+    assert res["completed_rounds"] == 2
+    assert res["total_learned_titles"] == 6
