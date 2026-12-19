@@ -59,7 +59,8 @@ c:\kedyai\
 ├── notebooks\
 │   ├── kedyai_colab.ipynb            # Temel Google Colab GPU eğitim defteri
 │   ├── kedyai_wiki_continuous.ipynb  # Ayrıntılı rehber + canlı Vikipedi sürekli öğrenme defteri
-│   └── kedyai_coder_lora.ipynb       # KedyAI Coder (Qwen2.5-Coder-3B + 4-bit QLoRA) defteri
+│   ├── kedyai_coder_lora.ipynb       # KedyAI Coder (Qwen2.5-Coder-3B + 4-bit QLoRA) defteri
+│   └── kedyai_all_in_one.ipynb       # Tek defterde hem Sıfırdan Vikipedi AI hem 3B QLoRA Coder!
 ├── tests\
 │   └── test_kedyai.py        # Birim ve duman (smoke) testleri
 ├── requirements.txt
@@ -167,6 +168,12 @@ Adaptörü `checkpoints/kedyai_coder_lora` içine indirdikten sonra kendi bilgis
 .\.venv\Scripts\python.exe -m kedyai.coder_chat --adapter checkpoints\kedyai_coder_lora
 ```
 *(Temel model bir kez önbelleğe indikten sonra `--offline` bayrağıyla %100 internetsiz çalışır.)*
+
+---
+
+## Tek Defterde Hepsi (`kedyai_all_in_one.ipynb`)
+
+Hem **Sıfırdan KedyAI (34M + Canlı Vikipedi)** hem **KedyAI Coder (3B QLoRA: Kodlama + Sohbet + Vikipedi)** eğitimini tek bir Google Colab oturumunda ve tek GPU kredisiyle sırayla çalıştırmak için [notebooks/kedyai_all_in_one.ipynb](notebooks/kedyai_all_in_one.ipynb) defterini kullanabilirsin. Bölüm A bittiğinde GPU belleğini temizleyip topladığı Vikipedi soru-cevaplarını otomatik olarak Bölüm B'ye aktarır ve iki modeli de GitHub'a (`weights` / `latest-checkpoint` ve `coder-lora`) yedekler.
 
 ---
 
