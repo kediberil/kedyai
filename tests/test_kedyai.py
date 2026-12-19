@@ -551,3 +551,26 @@ def test_wiki_learner_seed_articles_and_grad_accum(tmp_path: Path) -> None:
     assert requested_counts == [4, 2]
     assert res["completed_rounds"] == 2
     assert res["total_learned_titles"] == 6
+
+
+def test_coding_chat_dataset_jsonl_is_valid_and_loadable() -> None:
+    import json
+
+    coding_path = Path("data/coding_chat.jsonl")
+    assert coding_path.exists()
+    lines = [l for l in coding_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert len(lines) >= 40
+
+    for idx, line in enumerate(lines, start=1):
+        rec = json.loads(line)
+        msgs = rec.get("messages")
+        assert isinstance(msgs, list) and len(msgs) >= 3, f"Satır {idx} geçersiz"
+        assert msgs[0]["role"] == "system"
+        assert msgs[-1]["role"] == "assistant"
+        assert msgs[-1]["content"].strip()
+
+    # Aynı veri seti sıfırdan KedyAI ChatSFTDataset ile de uyumlu olmalı
+    tok = ByteBPETokenizer()
+    tok.train([coding_path.read_text(encoding="utf-8")[:4000]], vocab_size=320, min_frequency=2)
+    ds = ChatSFTDataset.from_file(coding_path, tok, max_seq_len=256)
+    assert len(ds) == len(lines)

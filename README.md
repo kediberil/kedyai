@@ -49,13 +49,17 @@ c:\kedyai\
 │   ├── train.py          # Ön-eğitim ve SFT eğitim betiği (AMP + cosine LR destekli)
 │   ├── chat.py           # Etkileşimli terminal sohbet arayüzü
 │   ├── github_sync.py    # Güvenli arka plan GitHub checkpoint senkronizasyonu
-│   └── wiki_learner.py   # Canlı Türkçe Vikipedi sürekli öğrenme motoru
+│   ├── wiki_learner.py   # Canlı Türkçe Vikipedi sürekli öğrenme motoru
+│   ├── download_model.py # GitHub'daki son KedyAI ağırlığını bilgisayara indirir
+│   └── coder_chat.py     # QLoRA KedyAI Coder yerel (çevrimdışı) sohbet arayüzü
 ├── data\
 │   ├── sample_pretrain.txt   # Başlangıç Türkçe ön-eğitim metni
-│   └── sample_chat.jsonl     # Başlangıç Türkçe sohbet veri seti (100 diyalog)
+│   ├── sample_chat.jsonl     # Başlangıç Türkçe sohbet veri seti (100 diyalog)
+│   └── coding_chat.jsonl     # Türkçe çoklu-dil kodlama soru-cevap veri seti
 ├── notebooks\
 │   ├── kedyai_colab.ipynb            # Temel Google Colab GPU eğitim defteri
-│   └── kedyai_wiki_continuous.ipynb  # Ayrıntılı rehber + canlı Vikipedi sürekli öğrenme defteri
+│   ├── kedyai_wiki_continuous.ipynb  # Ayrıntılı rehber + canlı Vikipedi sürekli öğrenme defteri
+│   └── kedyai_coder_lora.ipynb       # KedyAI Coder (Qwen2.5-Coder-3B + 4-bit QLoRA) defteri
 ├── tests\
 │   └── test_kedyai.py        # Birim ve duman (smoke) testleri
 ├── requirements.txt
@@ -150,6 +154,19 @@ Yerelde komut satırından denemek için:
 .\.venv\Scripts\python.exe -m kedyai.wiki_learner --test-fetch --topics "yapay zeka,kediler"
 .\.venv\Scripts\python.exe -m kedyai.wiki_learner --size nano --vocab-size 1024 --seed-articles 10 --rounds 3 --articles-per-round 5 --pretrain-steps 20 --sft-steps 20 --grad-accum 1
 ```
+
+---
+
+## KedyAI Coder — Büyük Proje Kodlama AI (QLoRA Fine-Tuning)
+
+Gerçek büyük projeler yazabilen Türkçe kodlama asistanı için [notebooks/kedyai_coder_lora.ipynb](notebooks/kedyai_coder_lora.ipynb) defteri **`Qwen/Qwen2.5-Coder-3B-Instruct`** temel modelini Google Colab T4/L4 GPU üzerinde **4-bit QLoRA** ile [data/coding_chat.jsonl](data/coding_chat.jsonl) + açık Python kod verisi üzerinde ince ayarlar ve oluşan hafif (~50–70 MB) LoRA adaptörünü otomatik olarak GitHub **`coder-lora`** dalına yükler.
+
+Adaptörü `checkpoints/kedyai_coder_lora` içine indirdikten sonra kendi bilgisayarında (RTX 3050 4GB veya CPU) çalıştırmak için:
+```powershell
+.\.venv\Scripts\python.exe -m pip install transformers peft accelerate bitsandbytes
+.\.venv\Scripts\python.exe -m kedyai.coder_chat --adapter checkpoints\kedyai_coder_lora
+```
+*(Temel model bir kez önbelleğe indikten sonra `--offline` bayrağıyla %100 internetsiz çalışır.)*
 
 ---
 
