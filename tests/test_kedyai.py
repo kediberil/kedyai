@@ -1,0 +1,345 @@
+"""KedyAI birim ve uçtan uca duman (smoke) testleri."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import torch
+
+from kedyai.dataset import ChatSFTDataset, PretrainDataset, format_chat_prompt
+from kedyai.github_sync import GitHubAutoSync
+from kedyai.model import KedyConfig, KedyLLM
+from kedyai.tokenizer import (
+    ASSISTANT_ID,
+    EOS_ID,
+    PAD_ID,
+    SPECIAL_TOKENS,
+    SYSTEM_ID,
+    USER_ID,
+    ByteBPETokenizer,
+)
+from kedyai.train import main as train_main, save_checkpoint
+
+
+def test_tokenizer_turkish_roundtrip_special_and_io(tmp_path: Path) -> None:
+    texts = [
+        "Türkçe karakter testi: çğıİöşü ÇĞÖŞÜ ve noktalama işaretleri!",
+        "Merhaba KedyAI! Bugün Türkçe öğreniyor ve hızlıca gelişiyoruz.",
+        "Merhaba KedyAI! Türkçe karakterler çğıİöşü hiç kaybolmaz.",
+    ]
+    tok = ByteBPETokenizer()
+    tok.train(texts, vocab_size=320, min_frequency=2)
+
+    assert tok.vocab_size > 262
+    assert tok.vocab_size <= 320
+
+    # Türkçe karakterlerin tamamı kayıpsız gidip dönmeli
+    sample = "çğıİöşüÇĞIİÖŞÜ — Merhaba dünya! 12345"
+    ids = tok.encode(sample, allow_special=True)
+    assert tok.decode(ids, skip_special=False) == sample
+
+    # Boş metin ve ardışık özel tokenlar
+    assert tok.encode("") == []
+    assert tok.decode([]) == ""
+    special_seq = "<|system|><|user|>Selam<|eos|><|assistant|><|eos|>"
+    sp_ids = tok.encode(special_seq, allow_special=True)
+    assert sp_ids[0] == SYSTEM_ID
+    assert sp_ids[1] == USER_ID
+    assert EOS_ID in sp_ids
+    assert ASSISTANT_ID in sp_ids
+    assert tok.decode(sp_ids, skip_special=False) == special_seq
+    assert tok.decode(sp_ids, skip_special=True) == "Selam"
+    assert len(SPECIAL_TOKENS) == 6
+
+    # Kaydetme ve yeniden yükleme eşdeğerliği
+    save_path = tmp_path / "tokenizer.json"
+    tok.save(save_path)
+    loaded = ByteBPETokenizer.load(save_path)
+    assert loaded.vocab_size == tok.vocab_size
+    assert loaded.encode(special_seq) == sp_ids
+    assert loaded.decode(ids) == sample
+
+
+def test_model_shapes_causal_mask_loss_tying_and_generate() -> None:
+    torch.manual_seed(0)
+    cfg = KedyConfig(
+        vocab_size=300,
+        d_model=64,
+        n_layers=2,
+        n_heads=4,
+        d_ff=128,
+        max_seq_len=32,
+        dropout=0.0,
+        pad_id=PAD_ID,
+    )
+    model = KedyLLM(cfg)
+    model.eval()
+
+    # Weight tying kontrolü
+    assert model.lm_head.weight is model.tok_emb.weight
+    assert model.lm_head.weight.data_ptr() == model.tok_emb.weight.data_ptr()
+
+    idx = torch.randint(6, 300, (2, 10))
+    targets = torch.randint(6, 300, (2, 10))
+    logits, loss = model(idx, targets)
+    assert logits.shape == (2, 10, 300)
+    assert loss is not None and torch.isfinite(loss)
+
+    # Sıkı nedensel (causal) maskeleme: t+1 konumunu değiştirmek <= t logitlerini etkilememeli
+    idx_mod = idx.clone()
+    idx_mod[:, 6:] = (idx_mod[:, 6:] + 13) % 290 + 6
+    logits_mod, _ = model(idx_mod)
+    assert torch.allclose(logits[:, :6, :], logits_mod[:, :6, :], atol=1e-5)
+
+    # -100 maskeleme kontrolü: yalnızca son 3 token kayba girmeli
+    masked_targets = torch.full_like(targets, -100)
+    masked_targets[:, -3:] = targets[:, -3:]
+    _, masked_loss = model(idx, masked_targets)
+    assert masked_loss is not None and torch.isfinite(masked_loss)
+
+    # generate() max_new_tokens sınırına uymalı
+    prompt = torch.randint(6, 300, (1, 5))
+    gen = model.generate(prompt, max_new_tokens=7, temperature=0.0, eos_id=None)
+    assert gen.shape == (1, 12)
+
+    # generate() eos_id üretildiğinde erken durmalı
+    with torch.no_grad():
+        # Tüm embedding/head'i EOS_ID'yi çok baskın üretecek şekilde ayarla
+        model.tok_emb.weight[EOS_ID].fill_(5.0)
+        gen_eos = model.generate(prompt, max_new_tokens=15, temperature=0.0, eos_id=EOS_ID)
+    assert gen_eos[0, -1].item() == EOS_ID
+    assert gen_eos.shape[1] <= prompt.shape[1] + 15
+
+
+def test_pretrain_and_sft_datasets_and_masking() -> None:
+    tok = ByteBPETokenizer()
+    sample_text = "Merhaba dünya. KedyAI Türkçe sohbet botudur."
+    tok.train([sample_text], vocab_size=280, min_frequency=1)
+
+    corpus = PretrainDataset.encode_corpus("Birinci paragraf.\n\nİkinci paragraf.", tok)
+    assert corpus.count(EOS_ID) == 2
+
+    pt_ds = PretrainDataset(corpus, seq_len=16, stride=8)
+    x_pt, y_pt = pt_ds[0]
+    assert x_pt.shape == (16,)
+    assert y_pt.shape == (16,)
+
+    # SFT maskeleme doğrulaması
+    conv = [
+        {"role": "system", "content": "Kısa sistem."},
+        {"role": "user", "content": "Nasılsın?"},
+        {"role": "assistant", "content": "İyiyim!"},
+    ]
+    prompt = format_chat_prompt(conv[:2], add_generation_prompt=True)
+    assert prompt.endswith("<|assistant|>")
+
+    sft_ds = ChatSFTDataset.from_messages([conv], tok, max_seq_len=64)
+    assert len(sft_ds) == 1
+    x_sft, y_sft = sft_ds[0]
+    assert x_sft.shape == (64,)
+    assert y_sft.shape == (64,)
+
+    sys_ids = tok.encode("<|system|>Kısa sistem.<|eos|>", allow_special=True)
+    usr_ids = tok.encode("<|user|>Nasılsın?<|eos|>", allow_special=True)
+    asst_header = tok.encode("<|assistant|>", allow_special=True)
+    asst_content = tok.encode("İyiyim!", allow_special=False)
+
+    # Girişin başında system + user + assistant başlığı bulunmalı ve hepsinin hedefi -100 olmalı
+    prompt_len = len(sys_ids) + len(usr_ids) + len(asst_header)
+    assert x_sft[:prompt_len].tolist() == sys_ids + usr_ids + asst_header
+    # y[k] token x[k+1]'i tahmin eder; assistant başlığına kadar (indeks prompt_len - 2 dahil) hep -100 olmalı
+    assert torch.all(y_sft[: prompt_len - 1] == -100)
+    # y[prompt_len - 1] tam olarak asistan cevabının ilk tokenını ve sonunda EOS_ID'yi tahmin etmeli
+    expected_targets = asst_content + [EOS_ID]
+    assert y_sft[prompt_len - 1 : prompt_len - 1 + len(expected_targets)].tolist() == expected_targets
+    # Geri kalan padding hedefleri -100 olmalı
+    assert torch.all(y_sft[prompt_len - 1 + len(expected_targets) :] == -100)
+
+    # Hiç asistan cevabı olmayan örnek atlanmalı (NaN kaybını önler)
+    empty_asst = ChatSFTDataset.from_messages([conv[:2]], tok, max_seq_len=64)
+    assert len(empty_asst) == 0
+
+
+def test_smoke_training_loss_drops_and_checkpoint_reloads(tmp_path: Path) -> None:
+    torch.manual_seed(123)
+    tok = ByteBPETokenizer()
+    sample = "KedyAI sıfırdan Türkçe mini dil modeli."
+    tok.train([sample] * 3, vocab_size=280, min_frequency=2)
+    ids = tok.encode(sample) + [EOS_ID]
+    tokens = ids * 6
+
+    cfg = KedyConfig(
+        vocab_size=tok.vocab_size,
+        d_model=64,
+        n_layers=2,
+        n_heads=4,
+        d_ff=128,
+        max_seq_len=32,
+        dropout=0.0,
+    )
+    model = KedyLLM(cfg)
+    opt = torch.optim.AdamW(model.parameters(), lr=3e-3)
+
+    x = torch.tensor([tokens[:32], tokens[1:33]], dtype=torch.long)
+    y = torch.tensor([tokens[1:33], tokens[2:34]], dtype=torch.long)
+
+    model.train()
+    _, first_loss = model(x, y)
+    assert first_loss is not None
+    initial_val = float(first_loss.item())
+
+    final_val = initial_val
+    for _ in range(25):
+        opt.zero_grad(set_to_none=True)
+        _, loss = model(x, y)
+        assert loss is not None
+        loss.backward()
+        opt.step()
+        final_val = float(loss.item())
+
+    assert final_val < initial_val * 0.5
+
+    # Checkpoint kaydet, yeniden yükle ve üret
+    ckpt_file = tmp_path / "mini.pt"
+    torch.save({"model_state_dict": model.state_dict(), "config": cfg.to_dict()}, ckpt_file)
+    loaded_ckpt = torch.load(ckpt_file, map_location="cpu", weights_only=True)
+    reloaded = KedyLLM(KedyConfig(**loaded_ckpt["config"]))
+    reloaded.load_state_dict(loaded_ckpt["model_state_dict"])
+    reloaded.eval()
+    gen = reloaded.generate(x[:1, :4], max_new_tokens=6, temperature=0.0, eos_id=EOS_ID)
+    assert gen.shape[1] >= 5
+
+
+def test_train_cli_pretrain_and_sft_end_to_end(tmp_path: Path) -> None:
+    out_dir = tmp_path / "run"
+    data_pretrain = Path("data/sample_pretrain.txt")
+    data_chat = Path("data/sample_chat.jsonl")
+
+    train_main(
+        [
+            "--mode", "pretrain",
+            "--size", "nano",
+            "--data", str(data_pretrain),
+            "--vocab-size", "350",
+            "--steps", "3",
+            "--batch-size", "2",
+            "--eval-interval", "3",
+            "--out-dir", str(out_dir),
+        ]
+    )
+    assert (out_dir / "checkpoint.pt").exists()
+    assert (out_dir / "tokenizer.json").exists()
+
+    train_main(
+        [
+            "--mode", "sft",
+            "--data", str(data_chat),
+            "--resume", str(out_dir / "checkpoint.pt"),
+            "--tokenizer", str(out_dir / "tokenizer.json"),
+            "--steps", "3",
+            "--batch-size", "2",
+            "--eval-interval", "3",
+            "--out-dir", str(out_dir),
+        ]
+    )
+    ckpt = torch.load(out_dir / "checkpoint.pt", map_location="cpu", weights_only=True)
+    assert ckpt["mode"] in ("pretrain", "sft")
+    assert (out_dir / "checkpoint_last.pt").exists()
+
+
+def test_atomic_save_checkpoint_leaves_no_tmp(tmp_path: Path) -> None:
+    cfg = KedyConfig(vocab_size=300, d_model=64, n_layers=1, n_heads=4, d_ff=128, max_seq_len=16)
+    model = KedyLLM(cfg)
+    ckpt_path = tmp_path / "checkpoint.pt"
+    save_checkpoint(ckpt_path, model, cfg, mode="pretrain", step=5, best_val_loss=4.2)
+
+    assert ckpt_path.exists()
+    assert not ckpt_path.with_suffix(".pt.tmp").exists()
+    data = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+    assert data["step"] == 5
+    assert data["best_val_loss"] == pytest.approx(4.2)
+
+
+def test_github_sync_redact_and_routing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import base64
+    import os
+
+    pre_dir = tmp_path / "pretrain"
+    sft_dir = tmp_path / "sft"
+    pre_dir.mkdir()
+    sft_dir.mkdir()
+
+    pre_ckpt = pre_dir / "checkpoint.pt"
+    pre_tok = pre_dir / "tokenizer.json"
+    pre_ckpt.write_bytes(b"a" * 1024)
+    pre_tok.write_text("{}", encoding="utf-8")
+
+    sft_ckpt = sft_dir / "checkpoint.pt"
+    sft_tok = sft_dir / "tokenizer.json"
+    sft_ckpt.write_bytes(b"b" * 2048)
+    sft_tok.write_text('{"v": 1}', encoding="utf-8")
+    # sft checkpoint'inin daha yeni olmasını garantile
+    os.utime(pre_ckpt, (1000, 1000))
+    os.utime(sft_ckpt, (2000, 2000))
+
+    secret_token = "ghp_SUPERSECRETTOKEN1234567890"
+    raw_b64 = base64.b64encode(f"x-access-token:{secret_token}".encode("utf-8")).decode("ascii")
+
+    syncer = GitHubAutoSync(
+        github_user="testuser",
+        github_repo="kedyai",
+        token=secret_token,
+        watch_dirs=[pre_dir, sft_dir],
+        branch="weights",
+        interval_sec=60,
+        max_git_file_mb=1.0,
+    )
+
+    # _redact hem ham tokenı hem base64 karşılığını gizlemeli
+    leaked = f"error: Bearer {secret_token} and basic {raw_b64}"
+    redacted = syncer._redact(leaked)
+    assert secret_token not in redacted
+    assert raw_b64 not in redacted
+    assert redacted.count("***") == 2
+
+    # Değişiklik algılama en yeni checkpoint'i (sft) seçmeli
+    branch_calls: list[tuple[list[Path], dict, str]] = []
+    release_calls: list[list[Path]] = []
+
+    def fake_push(files: list[Path], metadata: dict, commit_message: str) -> None:
+        branch_calls.append((files, metadata, commit_message))
+
+    def fake_release(files: list[Path]) -> dict[str, str]:
+        release_calls.append(files)
+        return {p.name: f"https://example.com/{p.name}" for p in files}
+
+    monkeypatch.setattr(syncer, "_push_branch_files", fake_push)
+    monkeypatch.setattr(syncer, "_upload_release_assets", fake_release)
+
+    # Küçük dosya (< 1 MB) -> doğrudan git_branch yoluna gitmeli
+    assert syncer.sync_now() is True
+    assert len(branch_calls) == 1
+    assert len(release_calls) == 0
+    pushed_files, meta, _ = branch_calls[0]
+    assert meta["mode"] == "git_branch"
+    assert [p.name for p in pushed_files] == ["checkpoint.pt", "tokenizer.json"]
+    assert Path(meta["source_dir"]) == sft_dir
+
+    # Dosya değişmediğinde tekrar senkronize etmemeli
+    assert syncer.sync_now() is False
+    assert len(branch_calls) == 1
+
+    # Büyük dosya (>= max_git_file_mb) -> release yoluna gitmeli, branch'te checkpoint.pt olmamalı
+    syncer.max_git_file_mb = 0.001
+    sft_ckpt.write_bytes(b"c" * 4096)
+    os.utime(sft_ckpt, (3000, 3000))
+
+    assert syncer.sync_now() is True
+    assert len(release_calls) == 1
+    assert [p.name for p in release_calls[0]] == ["checkpoint.pt", "tokenizer.json"]
+    assert len(branch_calls) == 2
+    rel_branch_files, rel_meta, _ = branch_calls[1]
+    assert rel_meta["mode"] == "github_release"
+    assert "download_urls" in rel_meta
+    assert [p.name for p in rel_branch_files] == ["tokenizer.json"]

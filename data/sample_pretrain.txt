@@ -1,0 +1,85 @@
+Yapay zeka, bilgisayarların insan benzeri görevleri yerine getirmesini sağlayan geniş bir bilim ve mühendislik alanıdır. Doğal dil işleme, görüntü tanıma, karar verme ve öğrenme gibi pek çok alt dalı bulunur. Modern yapay zeka sistemleri genellikle büyük miktarda veriden örüntü çıkararak çalışır. Bu sayede sabit kurallarla çözülemeyen karmaşık problemleri esnek biçimde ele alabilirler.
+
+Büyük dil modelleri, yani LLM'ler, metinleri anlamak ve üretmek için eğitilmiş sinir ağlarıdır. Temel eğitim görevleri oldukça sadedir: kendinden önceki kelimelere veya parçalara bakarak bir sonraki parçayı tahmin etmek. Milyarlarca örnek üzerinde bu basit tahmin tekrarlandığında, model dilbilgisini, bağlamı, mantık ilişkilerini ve geniş bir dünya bilgisini kendi ağırlıklarında temsil etmeye başlar.
+
+Transformer mimarisi, modern dil modellerinin kalbidir. Geleneksel yöntemler metni baştan sona tek tek işlerken, Transformer öz-dikkat mekanizması sayesinde bir cümledeki tüm kelimelerin birbiriyle olan ilişkisini aynı anda hesaplayabilir. Bu yaklaşım hem eğitim hızını çok artırır hem de uzun cümlelerdeki bağlantıları çok daha doğru yakalamayı sağlar.
+
+Öz-dikkat mekanizmasında her token üç farklı vektöre dönüştürülür: sorgu (query), anahtar (key) ve değer (value). Sorgu ile anahtar arasındaki benzerlik skoru, hangi kelimenin diğer kelimelere ne kadar dikkat edeceğini belirler. Daha sonra bu ağırlıklarla değer vektörleri toplanır ve bağlam bilgisi açısından zenginleştirilmiş yeni bir temsil elde edilir.
+
+Tokenizer, ham metni modelin işleyebileceği sayısal kimliklere bölen bileşendir. Bayt düzeyinde BPE algoritması, metni önce UTF-8 baytlarına ayırır ve ardından en sık birlikte görülen bayt çiftlerini aşamalı olarak birleştirir. Türkçe gibi sondan eklemeli ve özel harfler içeren dillerde bu yöntem büyük avantaj sağlar; çünkü hiçbir karakter bilinmeyen sembol olarak kaybolmaz.
+
+Türkçe sondan eklemeli bir dildir. Tek bir köke eklenen yapım ve çekim ekleriyle çok uzun ve anlamlı kelimeler türetilebilir. Örneğin ev, evde, evlerimizde ve evlerimizdekilerden sözcüklerinin hepsi aynı kökten gelir. Bu nedenle Türkçe için eğitilen bir tokenizer'ın hem kökleri hem de yaygın ekleri verimli şekilde yakalaması modelin öğrenmesini kolaylaştırır.
+
+Dönel konum kodlaması, yani RoPE, kelimelerin cümle içindeki sırasını dikkat mekanizmasına taşır. Transformer doğal olarak sırasız bir yapıya sahiptir; konum bilgisi verilmezse kelimelerin yeri önemsiz olur. RoPE, sorgu ve anahtar vektörlerini konumlarına bağlı bir açıyla döndürerek iki kelime arasındaki göreli mesafenin doğrudan iç çarpıma yansımasını sağlar.
+
+Sinir ağlarında normalizasyon, eğitimin kararlı ilerlemesi için hayati önem taşır. RMSNorm yöntemi, klasik LayerNorm'a göre daha basit ve hızlıdır çünkü ortalama çıkarmak yerine yalnızca karekök ortalama değerini kullanır. Katman girişlerine uygulanan bu ön normalizasyon, özellikle derin ağlarda gradyanların düzgün akmasına yardımcı olur.
+
+SwiGLU, modern dil modellerinde sık kullanılan bir ileri beslemeli ağ aktivasyonudur. İki farklı doğrusal dönüşümden geçer; biri kapı görevi görerek diğer daldan gelen bilginin ne kadarının aktarılacağını düzenler. Bu kapılı yapı, klasik aktivasyonlara kıyasla daha yüksek ifade gücü sunar ve eğitim verimliliğini artırır.
+
+Dil modelleri genellikle iki aşamada eğitilir. İlk aşama olan ön-eğitimde model ham metinlerden dilin yapısını ve genel bilgiyi öğrenir. İkinci aşama olan denetimli ince ayarda ise soru-cevap ve sohbet örnekleriyle bir asistan gibi yanıt vermesi öğretilir. Böylece yalnızca cümle tamamlayan bir sistem, kullanıcıyla iletişim kurabilen bir sohbet botuna dönüşür.
+
+Denetimli ince ayar sırasında kayıp fonksiyonu yalnızca asistanın yazdığı cevap tokenları üzerinde hesaplanır. Kullanıcı soruları ve sistem talimatları eksi yüz değeriyle maskelenir. Böylece model, kullanıcının nasıl soru soracağını ezberlemek yerine verilen soruya uygun ve tutarlı yanıt üretmeye odaklanır.
+
+Metin üretimi sırasında sıcaklık, yani temperature parametresi yaratıcılığı kontrol eder. Düşük sıcaklık değerlerinde model en olası kelimeleri seçerek daha tutarlı ve öngörülebilir cevaplar verir. Yüksek sıcaklık değerlerinde olasılık dağılımı yumuşar, daha çeşitli ama bazen riskli kelimeler seçilebilir. Top-k ve top-p filtreleri de anlamsız kuyruk olasılıklarını eleyerek kaliteyi korur.
+
+Python, yapay zeka geliştirme dünyasında en yaygın kullanılan programlama dilidir. Okunabilir sözdizimi ve güçlü kütüphane ekosistemi sayesinde hem hızlı prototip kurmak hem de büyük deneyler yürütmek kolaydır. PyTorch, tensör işlemleri ve otomatik türev alma özellikleriyle sıfırdan sinir ağı yazmak için en popüler araçlardan biridir.
+
+Tensörler, sayıların çok boyutlu dizileridir. Tek bir sayı skaler, bir dizi vektör, satır ve sütunlardan oluşan tablo matris olarak adlandırılır. Daha yüksek boyutlu diziler ise tensör olarak bilinir. Ekran kartları, yani GPU'lar, binlerce basit çarpma ve toplama işlemini aynı anda yapabildiği için tensör hesaplamalarını işlemcilere göre çok daha hızlı tamamlar.
+
+Eğitim döngüsünün temelinde dört adım vardır: ileri yayılım ile tahmin üretmek, kayıp fonksiyonuyla hatayı ölçmek, geri yayılım ile gradyanları hesaplamak ve optimize edici ile ağırlıkları güncellemek. AdamW, her parametre için uyarlanabilir öğrenme hızı kullanarak bu güncellemeyi dengeli ve hızlı şekilde gerçekleştirir.
+
+Öğrenme hızı planlaması eğitim kalitesini doğrudan etkiler. İlk adımlarda öğrenme hızının sıfırdan hedef değere yavaşça çıkmasına ısınma dönemi denir. Bu ısınma, rastgele başlatılmış ağırlıkların ilk büyük gradyanlarla bozulmasını önler. Ardından kosinüs azalma eğrisiyle öğrenme hızı kademeli olarak düşürülerek modelin ince detaylara oturması sağlanır.
+
+Doğrulama seti, modelin veriyi gerçekten öğrenip öğrenmediğini yoksa ezberleyip ezberlemediğini anlamak için ayrılan ayrı bir veri parçasıdır. Eğitim kaybı sürekli düşerken doğrulama kaybı yükselmeye başlıyorsa aşırı öğrenme, yani overfitting başlamış demektir. Bu durumda daha fazla veri, daha güçlü dropout veya erken durdurma uygulanır.
+
+Bilim, gözlem ve deney yoluyla doğayı ve evreni anlama çabasıdır. Bir hipotez kurulur, ölçülebilir tahminler yapılır ve deney sonuçlarıyla test edilir. Yeni kanıtlar ortaya çıktığında eski teoriler güncellenir veya yerlerini daha kapsamlı açıklamalara bırakır. Bilimsel düşüncenin en güçlü yanı kendini sürekli düzeltebilmesidir.
+
+Güneş sistemi, merkezinde Güneş'in bulunduğu ve etrafında sekiz gezegenin döndüğü bir yıldız sistemidir. Merkür, Venüs, Dünya ve Mars kayalık iç gezegenlerdir. Jüpiter ve Satürn gaz devleri, Uranüs ve Neptün ise buz devleri olarak sınıflandırılır. Dünya, sıvı suyun yüzeyde bulunabildiği yaşanabilir kuşakta yer aldığı için bildiğimiz tek yaşam barındıran gezegendir.
+
+Fotosentez, bitkilerin, alglerin ve bazı bakterilerin güneş ışığını kullanarak karbondioksit ve sudan şeker ile oksijen üretme sürecidir. Bu süreç hem bitkilerin enerji ihtiyacını karşılar hem de atmosferdeki oksijen dengesini korur. Klorofil pigmenti, güneş ışığının mavi ve kırmızı dalga boylarını soğurup yeşil ışığı yansıttığı için yapraklar yeşil görünür.
+
+Su döngüsü, suyun doğada sürekli olarak buharlaşma, yoğuşma ve yağış yoluyla hareket etmesini açıklar. Denizlerden ve göllerden buharlaşan su yükselerek soğur ve bulutları oluşturur. Uygun koşullar oluştuğunda yağmur, kar veya dolu olarak yeryüzüne döner; toprağa sızar, akarsulara karışır ve yeniden denizlere ulaşır.
+
+Işık, boşlukta saniyede yaklaşık üç yüz bin kilometre hızla hareket eder. Bu inanılmaz hıza rağmen evren o kadar büyüktür ki Güneş'ten çıkan bir ışık demeti Dünya'ya yaklaşık sekiz dakikada ulaşır. En yakın yıldızlardan gelen ışık ise yıllarca yol alır; bu yüzden gece gökyüzüne baktığımızda aslında yıldızların geçmişteki halini görürüz.
+
+Elektrik akımı, bir iletken içindeki elektrik yüklerinin düzenli hareketidir. Gerilim yükleri harekete geçiren potansiyel farkı, direnç ise bu harekete karşı gösterilen zorluğu ifade eder. Ohm yasasına göre bir devredeki akım, gerilimin dirence bölünmesiyle bulunur. Modern elektronik cihazların tamamı bu temel fizik yasalarının üzerine kurulmuştur.
+
+Tarih boyunca bilgiyi saklama ve aktarma yöntemleri büyük dönüşümler geçirdi. Kil tabletler, papirüs ve parşömenlerden sonra matbaanın icadı bilginin hızla yayılmasını sağladı. Elektrik, telgraf, telefon ve radyo mesafeleri kısalttı. Günümüzde internet ve bilgisayarlar sayesinde dünyanın öbür ucundaki bilgiye saniyeler içinde erişebiliyoruz.
+
+Yazılım geliştirme yalnızca kod yazmak değil, bir problemi anlaşılır parçalara ayırma sanatıdır. İyi bir program okunabilir olmalı, gereksiz karmaşıklıktan kaçınmalı ve test edilebilir olmalıdır. Küçük, düzenli ve tek bir sorumluluğu olan fonksiyonlar hem hata ayıklamayı hem de ileride yeni özellik eklemeyi çok kolaylaştırır.
+
+Algoritma, bir problemi çözmek için izlenen açık ve sonlu adımlar dizisidir. Günlük hayattaki bir yemek tarifi bile basit bir algoritma sayılabilir. Bilgisayar biliminde aynı problemi çözen farklı algoritmalar, hız ve bellek kullanımı açısından karşılaştırılır. Doğru veri yapısını seçmek, çoğu zaman donanımı güçlendirmekten daha büyük bir hız kazancı sağlar.
+
+Dosya düzeni ve sürüm kontrolü projelerin sağlıklı büyümesini sağlar. Git gibi sürüm kontrol araçları, kodda yapılan her değişikliği geçmişe dönük olarak kaydeder. Bir hata çıktığında çalışan önceki sürüme dönmek veya ekip arkadaşlarıyla çakışmadan aynı proje üzerinde çalışmak bu sayede mümkün olur.
+
+Güçlü bir parola seçmek ve iki adımlı doğrulama kullanmak dijital güvenliğin temel adımlarıdır. Bilinmeyen kaynaklardan gelen bağlantılara tıklamamak ve yazılımları güncel tutmak pek çok riski ortadan kaldırır. Kendi yapay zeka uygulamanızı geliştirirken kullanıcı verilerinin gizliliğini korumak da en önemli sorumluluklardan biridir.
+
+Düzenli uyku, dengeli beslenme ve günlük hareket zihinsel ve fiziksel sağlığın temelini oluşturur. Beyin, öğrenilen bilgileri özellikle uyku sırasında düzenler ve kalıcı hafızaya aktarır. Uzun süre ekran başında çalışırken kısa molalar vermek, gözleri dinlendirmek ve su içmek odaklanma kalitesini belirgin şekilde yükseltir.
+
+Kitap okumak kelime dağarcığını genişletir, empati yeteneğini geliştirir ve uzun süreli dikkat becerisini güçlendirir. Farklı türlerde kitaplar okumak olaylara tek bir açıdan değil, birden fazla perspektiften bakabilmeyi öğretir. Her gün yalnızca yirmi dakika düzenli okumak bile yıl içinde ciddi bir bilgi birikimi yaratır.
+
+Müzik, seslerin belirli bir ritim, melodi ve armoni içinde düzenlenmesiyle oluşan evrensel bir sanat dalıdır. İnsanın duygularını harekete geçirme, hafızayı canlandırma ve odaklanmayı destekleme gücü vardır. Farklı kültürlerin müzik aletleri ve makamları, insanlığın zengin ifade çeşitliliğini yansıtır.
+
+Doğada zaman geçirmek stresi azaltır ve zihni tazeler. Bir parkta yürüyüş yapmak, ağaçların yapraklarını izlemek veya deniz kenarında nefes almak günlük hayatın hızından kısa bir süreliğine uzaklaşmaya yardımcı olur. Çevreyi temiz tutmak ve kaynakları tasarruflu kullanmak, bu güzelliği gelecek nesillere aktarmanın en güzel yoludur.
+
+Kediler, meraklı yapıları, çevik hareketleri ve bağımsız karakterleriyle insanların en sevdiği evcil dostlardan biridir. Yumuşak patileri sayesinde neredeyse hiç ses çıkarmadan yürüyebilirler ve mükemmel bir denge duygusuna sahiptirler. Mırlama sesi genellikle rahatladıklarını ve kendilerini güvende hissettiklerini gösterir.
+
+Yeni bir beceri öğrenirken sabır ve düzenli tekrar en etkili yöntemdir. İlk denemelerde hata yapmak sürecin doğal bir parçasıdır; her hata neyin geliştirilmesi gerektiğini gösterir. Büyük hedefleri küçük, ölçülebilir günlük adımlara bölmek motivasyonu korur ve ilerlemeyi görünür kılar.
+
+Etkili iletişim, yalnızca iyi konuşmak değil aynı zamanda dikkatle dinlemektir. Karşıdaki kişinin söylemek istediğini bölmeden anlamaya çalışmak, yanlış anlaşılmaları büyük ölçüde azaltır. Açık, sade ve saygılı bir dil kullanmak hem günlük yaşamda hem de çalışma ortamında güven oluşturur.
+
+Zaman yönetimi, gün içinde her şeye yetişmeye çalışmak değil, gerçekten önemli olan işlere öncelik vermektir. Yapılacak işleri kısa bir liste halinde yazmak ve en zor işe enerjinin yüksek olduğu saatlerde başlamak verimliliği artırır. Gereksiz bildirimleri kapatmak ise kesintisiz odaklanma alanı yaratır.
+
+Kahve ve çay, dünyanın dört bir yanında sohbetin ve molanın vazgeçilmez parçalarıdır. Çay, sıcak suyla demlenen yaprakların yumuşak tadıyla günün her saatinde keyifle içilir. Kahve ise kavrulmuş çekirdeklerin yoğun kokusuyla özellikle sabah saatlerinde enerji ve canlılık verir. Her ikisinin de ölçülü tüketilmesi önemlidir.
+
+İstanbul, Asya ve Avrupa kıtalarını birleştiren eşsiz konumuyla tarih boyunca önemli bir kültür ve ticaret merkezi olmuştur. Boğazın serin rüzgarı, tarihi camileri, sarnıçları, müzeleri ve hareketli sokaklarıyla her köşesinde farklı bir hikaye barındırır. Şehirde vapurla kıtalar arası yolculuk yapmak pek çok kişi için unutulmaz bir deneyimdir.
+
+Türkiye, dört mevsimin belirgin yaşandığı zengin coğrafyası ve kültürel mirasıyla öne çıkar. Karadeniz'in yemyeşil yaylaları, Kapadokya'nın peri bacaları, Ege'nin zeytinlikleri ve Akdeniz'in masmavi kıyıları birbirinden çok farklı doğal güzellikler sunar. Anadolu mutfağı da yöresel lezzetleriyle dünya çapında tanınır.
+
+Hava durumu, atmosferdeki sıcaklık, nem, rüzgar ve basınç değişimlerinin kısa süreli durumudur. İklim ise bir bölgede uzun yıllar boyunca gözlemlenen ortalama hava koşullarıdır. Mevsimlerin oluşmasının temel nedeni Dünya'nın eksen eğikliğidir; bu eğiklik yıl boyunca güneş ışınlarının geliş açısını değiştirir.
+
+Veri seti kalitesi, küçük bir yapay zeka modelinde parametre sayısından bile daha belirleyici olabilir. Temiz, çeşitli, tutarlı ve dilbilgisi açısından düzgün yazılmış cümlelerle eğitilen küçük bir model, gürültülü ve dağınık büyük bir veriden çok daha anlamlı sonuçlar üretir. Bu yüzden veri hazırlığı her zaman özen gerektirir.
+
+Sıfırdan bir dil modeli geliştirmek, yapay zekanın aslında sihir değil matematik ve mühendislik olduğunu görmenin en iyi yoludur. Kendi tokenizer'ını yazmak, dikkat matrislerinin nasıl hesaplandığını incelemek, kayıp eğrisinin adım adım düşüşünü izlemek ve sonunda kendi eğittiğin modelle sohbet etmek gerçekten heyecan verici bir öğrenme yolculuğudur.
+
+KedyAI projesi, Türkçe konuşabilen küçük bir Transformer dil modelinin tüm yapı taşlarını sade ve anlaşılır biçimde bir araya getirir. Bilgisayarda küçük boyutla hızlıca test edilip mantığı kavranabilir, ardından Google Colab gibi güçlü ekran kartlarıyla daha büyük veri setleri üzerinde eğitilerek çok daha akıcı hale getirilebilir.

@@ -1,0 +1,5 @@
+torch>=2.2.0
+pytest>=8.0.0
+
+# İsteğe bağlı: Google Colab'da HuggingFace üzerinden büyük Türkçe veri setleri indirmek için
+# datasets>=2.18.0

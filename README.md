@@ -1,0 +1,180 @@
+# KedyAI — Sıfırdan Türkçe Mini-LLM
+
+**KedyAI**, modern büyük dil modellerinin (Llama / Qwen / Gemma) temel yapı taşlarını kullanarak **tamamen sıfırdan** PyTorch ile yazılmış eğitici bir Türkçe Decoder-only Transformer sohbet modelidir.
+
+Hazır bir model ağırlığı kullanılmaz; tokenizer'ı, sinir ağı katmanlarını, eğitim döngüsünü ve sohbet arayüzünü kendin çalıştırıp geliştirebilirsin.
+
+---
+
+## Mimari Genel Bakış
+
+```text
+Türkçe Metin
+    │
+    ▼
+Byte-Level BPE Tokenizer  (kedyai/tokenizer.py)
+  • 0..5 özel tokenlar: <|pad|>, <|bos|>, <|eos|>, <|system|>, <|user|>, <|assistant|>
+  • 6..261 ham UTF-8 baytları (ç, ğ, ı, İ, ö, ş, ü için %100 kayıpsız, <unk> yok)
+  • 262+ öğrenilen BPE birleştirmeleri
+    │
+    ▼
+Token Embedding  (tok_emb)
+    │
+    ▼
+N × Transformer Decoder Bloğu  (kedyai/model.py)
+  ├─ Pre-RMSNorm → Causal Self-Attention (RoPE + SDPA) → Residual
+  └─ Pre-RMSNorm → SwiGLU Feed-Forward Network        → Residual
+    │
+    ▼
+Final RMSNorm → lm_head (tok_emb ile weight-tied) → Sonraki Token Olasılıkları
+    │
+    ├─ Aşama 1: Ön-eğitim (Pretrain)  → Ham Türkçe metinden dil öğrenme
+    └─ Aşama 2: İnce Ayar (SFT)       → Sohbet şablonu (-100 maskeli) ile asistan olma
+    │
+    ▼
+Terminal / Colab Sohbet Arayüzü  (kedyai/chat.py)
+```
+
+---
+
+## Klasör Yapısı
+
+```text
+c:\kedyai\
+├── kedyai\
+│   ├── __init__.py       # Ana sınıf dışa aktarımları
+│   ├── tokenizer.py      # Sıfırdan Byte-Level BPE tokenizer
+│   ├── model.py          # KedyConfig, RMSNorm, RoPE, CausalSelfAttention, SwiGLU, KedyLLM
+│   ├── dataset.py        # PretrainDataset, ChatSFTDataset, sohbet şablonu
+│   ├── train.py          # Ön-eğitim ve SFT eğitim betiği (AMP + cosine LR destekli)
+│   └── chat.py           # Etkileşimli terminal sohbet arayüzü
+├── data\
+│   ├── sample_pretrain.txt   # Başlangıç Türkçe ön-eğitim metni
+│   └── sample_chat.jsonl     # Başlangıç Türkçe sohbet veri seti (100 diyalog)
+├── notebooks\
+│   └── kedyai_colab.ipynb    # Google Colab GPU eğitim defteri
+├── tests\
+│   └── test_kedyai.py        # Birim ve duman (smoke) testleri
+├── requirements.txt
+└── README.md
+```
+
+---
+
+## Hızlı Başlangıç (Windows / Yerel)
+
+> **Not:** Bu bilgisayarda varsayılan `python` komutu Python 3.15 olabilir. PyTorch uyumluluğu için sanal ortamı **`py -3.13`** ile oluştur.
+
+### 1. Sanal Ortam ve Kurulum
+
+**CPU ile hızlı test (önerilen ilk kurulum):**
+```powershell
+cd c:\kedyai
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+.\.venv\Scripts\python.exe -m pip install pytest
+```
+
+**RTX 3050 (CUDA) ile yerel GPU hızlandırması:**
+```powershell
+cd c:\kedyai
+.\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cu124 torch
+```
+*(Sürücü sürümüne göre güncel PyTorch CUDA kurulum komutunu `pytorch.org` üzerinden kontrol edebilirsin.)*
+
+### 2. Testleri Çalıştır
+```powershell
+.\.venv\Scripts\python.exe -m pytest -v
+```
+
+### 3. Ön-Eğitim (Pretrain)
+```powershell
+.\.venv\Scripts\python.exe -m kedyai.train `
+  --mode pretrain `
+  --size nano `
+  --data data\sample_pretrain.txt `
+  --vocab-size 1024 `
+  --steps 200 `
+  --batch-size 8 `
+  --eval-interval 25 `
+  --out-dir checkpoints
+```
+
+### 4. Sohbet İnce Ayarı (SFT)
+```powershell
+.\.venv\Scripts\python.exe -m kedyai.train `
+  --mode sft `
+  --data data\sample_chat.jsonl `
+  --resume checkpoints\checkpoint.pt `
+  --tokenizer checkpoints\tokenizer.json `
+  --steps 200 `
+  --batch-size 8 `
+  --eval-interval 25 `
+  --out-dir checkpoints
+```
+
+### 5. KedyAI ile Sohbet Et!
+```powershell
+.\.venv\Scripts\python.exe -m kedyai.chat `
+  --checkpoint checkpoints\checkpoint.pt `
+  --tokenizer checkpoints\tokenizer.json
+```
+Sohbet sırasında kullanabileceğin komutlar:
+- `/sifirla` — Konuşma geçmişini temizler
+- `/yardim` — Komutları gösterir
+- `/cikis` — Sohbetten çıkar
+
+---
+
+## Google Colab GPU ile Eğitim
+
+Daha akıcı ve bilgili bir model eğitmek için [notebooks/kedyai_colab.ipynb](notebooks/kedyai_colab.ipynb) dosyasını Google Colab'a yükle:
+
+1. Colab'da **Runtime → Change runtime type → T4 GPU** seç.
+2. `.venv` ve `checkpoints` hariç `kedyai` klasörünü `.zip` yapıp yükle (veya GitHub'dan klonla).
+3. İsteğe bağlı olarak HuggingFace `datasets` ile büyük Türkçe metin/sohbet verisi hazırla.
+4. Ön-eğitim ve SFT hücrelerini çalıştır.
+5. Çıkan `checkpoint.pt` ve `tokenizer.json` dosyalarını indirip yerelde `kedyai.chat` ile kullan!
+
+---
+
+## GitHub'a İlk Yükleme ve Colab Otomatik Senkronizasyon
+
+> **Güvenlik:** GitHub token'ını **asla** kod dosyalarına, README'ye veya git komutlarına açıkça yazma.
+
+### 1. Projeyi GitHub'a İlk Kez Yükle (`c:\kedyai`)
+GitHub'da boş bir `kedyai` reposu açtıktan sonra PowerShell'de çalıştır (`.gitignore` sayesinde `.venv/` ve `checkpoints/` hariç tutulur):
+```powershell
+cd c:\kedyai
+git init -b main
+git add .
+git commit -m "KedyAI ilk sürüm"
+git remote add origin https://github.com/KULLANICI_ADIN/kedyai.git
+git push -u origin main
+```
+
+### 2. Token'ı Google Colab Secrets'a Ekle
+1. Google Colab'da [notebooks/kedyai_colab.ipynb](notebooks/kedyai_colab.ipynb) dosyasını aç.
+2. Sol menüdeki **🔑 (Secrets)** simgesine tıkla.
+3. **Name:** `GITHUB_TOKEN`, **Value:** oluşturduğun Fine-grained token (`Contents: Read and write` yetkili) ekle.
+4. **Notebook access** anahtarını aç.
+
+### 3. Otomatik Senkronizasyon Nasıl Çalışır?
+Colab defterindeki `GitHubAutoSync` ([kedyai/github_sync.py](kedyai/github_sync.py)) eğitim sürerken her **60 saniyede bir** `checkpoints/pretrain` ve `checkpoints/sft` klasörlerini kontrol eder:
+- **`checkpoint.pt` < 95 MB** (`nano`, `micro`): Geçmişi şişirmeden tek commit'lik **`weights` dalına** (`checkpoint.pt`, `tokenizer.json`, `sync_info.json`) otomatik force-push yapar.
+- **`checkpoint.pt` ≥ 95 MB** (`small` ~130 MB gibi büyük modeller): GitHub'ın 100 MB sınırına takılmamak için ağırlığı otomatik olarak **GitHub Releases → `latest-checkpoint`** etiketine yükler; `weights` dalına ise `tokenizer.json` ve indirme bağlantılı `sync_info.json` gönderir.
+- Token hiçbir zaman `.git/config` dosyasına veya log çıktısına yazılmaz; yalnızca bellekten `http.extraheader` ile iletilir ve hata çıktılarında `***` ile maskelenir.
+
+---
+
+## Model Boyutları ve Gerçekçi Beklentiler
+
+| Preset | Katman / Boyut (`d_model`) | Bağlam (`max_seq_len`) | Yaklaşık Parametre* | Önerilen Ortam | Gerçekçi Kullanım |
+| :--- | :---: | :---: | :---: | :--- | :--- |
+| `nano` | 4 katman / 192 | 256 | ~2.0M (1,967,808) | CPU / RTX 3050 | Mimarinin öğrenilmesi, hızlı duman testleri |
+| `micro` | 6 katman / 384 | 512 | ~11.0M (11,015,040) | RTX 3050 (4GB) / Colab T4 | Basit Türkçe kalıplar, dar konulu mini sohbet botu |
+| `small` | 10 katman / 512 | 512 | ~32.6M (32,647,680) | Colab T4 / L4 / A100 | Geniş veriyle (50MB+ metin) daha akıcı Türkçe cümleler |
+
+*\*Sözlük boyutuna (`vocab_size`) göre küçük farklılık gösterir; `tok_emb` ve `lm_head` ağırlıkları paylaşıldığı (weight-tied) için parametreler çift sayılmaz.*
+
+> **İpucu:** Sıfırdan eğitilen küçük bir modelin ChatGPT gibi her şeyi bilmesi beklenmez. **Veri kalitesi + çeşitliliği + yeterli eğitim adımı** ne kadar artarsa KedyAI o kadar doğal Türkçe konuşur.
