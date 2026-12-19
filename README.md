@@ -49,7 +49,8 @@ c:\kedyai\
 │   ├── train.py          # Ön-eğitim ve SFT eğitim betiği (AMP + cosine LR destekli)
 │   ├── chat.py           # Etkileşimli terminal sohbet arayüzü
 │   ├── github_sync.py    # Güvenli arka plan GitHub checkpoint senkronizasyonu
-│   ├── wiki_learner.py   # Canlı Türkçe Vikipedi sürekli öğrenme motoru
+│   ├── wiki_learner.py   # Canlı Türkçe Vikipedi + StarCoderData sürekli öğrenme motoru
+│   ├── code_stream.py    # 0 GB disk harcayan bigcode/starcoderdata kod akışı (streaming=True)
 │   ├── download_model.py # GitHub'daki son KedyAI ağırlığını bilgisayara indirir
 │   └── coder_chat.py     # QLoRA KedyAI Coder yerel (çevrimdışı) sohbet arayüzü
 ├── data\
@@ -146,9 +147,9 @@ Daha akıcı ve bilgili bir model eğitmek için [notebooks/kedyai_colab.ipynb](
 
 ---
 
-## Sürekli Türkçe Vikipedi Öğrenme (Büyük ve Uzun Eğitim)
+## Sürekli Türkçe Vikipedi + StarCoderData Kod Akışı (%100 Sıfırdan KedyAI)
 
-Canlı Türkçe Vikipedi (`tr.wikipedia.org`) bağlantısıyla KedyAI'nın **50 tur / 1.500+ benzersiz makale** boyunca sürekli öğrenmesi (zengin 4096 sözlük için başlangıç tohumu, deneyim tekrarı, selamlaşma korumalı SFT, 60 sn GitHub otomatik yedekleme ve `restore_latest()` ile oturumlar arası kaldığı yerden devam) için en başında ayrıntılı rehber bulunan [notebooks/kedyai_wiki_continuous.ipynb](notebooks/kedyai_wiki_continuous.ipynb) defterini kullanabilirsin.
+Hiçbir hazır AI modeli kullanmadan, **%100 sıfırdan KedyAI**'nın her turda canlı Türkçe Vikipedi (`tr.wikipedia.org`) + **0 GB disk harcayan `bigcode/starcoderdata` (`streaming=True`)** kod akışından (Python, JS, HTML, CSS, SQL) sürekli öğrenmesi ve her 60 sn'de GitHub'a yedeklemesi için [notebooks/kedyai_wiki_continuous.ipynb](notebooks/kedyai_wiki_continuous.ipynb) defterini kullanabilirsin. (`HF_TOKEN` Colab Secrets'ta tanımlı olmalıdır.)
 
 Yerelde komut satırından denemek için:
 ```powershell

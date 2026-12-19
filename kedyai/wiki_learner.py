@@ -28,6 +28,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from kedyai.chat import DEFAULT_SYSTEM
+from kedyai.code_stream import StarCoderStream, build_code_qa_records, format_code_for_pretrain
 from kedyai.dataset import ChatSFTDataset, PretrainDataset, format_chat_prompt
 from kedyai.model import KedyConfig, KedyLLM
 from kedyai.tokenizer import ByteBPETokenizer, EOS_ID
@@ -471,6 +472,9 @@ def run_continuous_learning(
     articles_per_round: int = 30,
     seed_articles: int = 60,
     topics: list[str] | None = None,
+    code_langs: list[str] | None = None,
+    code_snippets_per_round: int = 25,
+    code_dataset: str = "bigcode/starcoderdata",
     pretrain_steps: int = 120,
     sft_steps: int = 100,
     batch_size: int = 8,
@@ -480,17 +484,19 @@ def run_continuous_learning(
     sft_lr: float = 1.5e-4,
     base_pretrain: str | Path = "data/sample_pretrain.txt",
     base_chat: str | Path = "data/sample_chat.jsonl",
+    extra_chat: str | Path | None = "data/coding_chat.jsonl",
     seed: int = 42,
     sleep_sec: float = 1.0,
     article_fetcher=None,
+    code_streamer=None,
 ) -> dict:
-    """Sürekli Türkçe Vikipedi öğrenme döngüsünü çalıştırır.
+    """Sürekli Türkçe Vikipedi + isteğe bağlı StarCoderData kod akışı öğrenme döngüsü.
 
+    - Tamamen %100 sıfırdan KedyAI ağırlıklarını eğitir (hiçbir hazır AI modeli kullanmaz).
     - `rounds == 0` verilirse kullanıcı durdurana (`KeyboardInterrupt`) kadar sürer.
-    - İlk kurulumda `seed_articles` kadar başlangıç Vikipedi makalesiyle zengin Türkçe BPE
-      sözlüğü oluşturur; sonraki turlarda veya oturumlarda aynı sabit sözlükle devam eder.
-    - `base_chat_repeat` ile temel Türkçe sohbet örneklerini (selamlaşma, kimlik vb.) her turda
-      güçlü tutar ve felaket unutmasını (catastrophic forgetting) önler.
+    - `code_langs` (ör. `['python', 'javascript', 'html', 'css', 'sql']`) verilirse her turda
+      `bigcode/starcoderdata` üzerinden `streaming=True` (0 GB disk!) ile gerçek kod parçaları da
+      ekleyip Türkçe Vikipedi + kodlama + sohbet birlikte eğitir.
     """
     set_seed(seed)
     rng = random.Random(seed)
@@ -509,6 +515,18 @@ def run_continuous_learning(
         base_pretrain_path.read_text(encoding="utf-8") if base_pretrain_path.exists() else ""
     )
     base_chat_convs = _load_jsonl_messages(base_chat_path)
+    extra_chat_convs = (
+        _load_jsonl_messages(Path(extra_chat)) if extra_chat and Path(extra_chat).exists() else []
+    )
+
+    clean_code_langs = [l.strip().lower() for l in (code_langs or []) if l.strip()]
+    active_code_streamer = code_streamer
+    if active_code_streamer is None and clean_code_langs and code_snippets_per_round > 0:
+        active_code_streamer = StarCoderStream(
+            languages=clean_code_langs,
+            dataset_name=code_dataset,
+            seed=seed,
+        )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_amp = device.type == "cuda"
@@ -549,9 +567,10 @@ def run_continuous_learning(
         return chunk_text, qa_recs
 
     print(
-        f"KedyAI Sürekli Vikipedi Öğrenme | Cihaz: {device} | "
-        f"Daha önce öğrenilen makale: {len(learned_titles)} | "
-        f"Konu sayısı: {len(topic_list) if topic_list else 'Rastgele Türkçe Vikipedi'}",
+        f"KedyAI Sürekli Öğrenme (%100 Sıfırdan) | Cihaz: {device} | "
+        f"Önceki makale: {len(learned_titles)} | "
+        f"Konu: {len(topic_list) if topic_list else 'Rastgele'} | "
+        f"Kod akışı: {clean_code_langs if active_code_streamer is not None else 'Kapalı'}",
         flush=True,
     )
 
@@ -581,6 +600,7 @@ def run_continuous_learning(
 
     completed_rounds = 0
     total_new_articles = 0
+    total_code_snippets = 0
     round_idx = 0
 
     try:
@@ -621,16 +641,37 @@ def run_continuous_learning(
 
             new_corpus_chunk, new_qa_records = _append_articles_to_disk(articles, round_idx)
 
+            # İsteğe bağlı canlı açık kaynak kod akışı (StarCoderData, 0 GB disk!)
+            code_snippets: list[dict] = []
+            code_pretrain_chunk = ""
+            code_qa_convs: list[list[dict[str, str]]] = []
+            if active_code_streamer is not None and code_snippets_per_round > 0:
+                code_snippets = active_code_streamer.next_snippets(code_snippets_per_round)
+                if code_snippets:
+                    total_code_snippets += len(code_snippets)
+                    code_pretrain_chunk = format_code_for_pretrain(code_snippets)
+                    code_qa_recs = build_code_qa_records(code_snippets, system_prompt=DEFAULT_SYSTEM)
+                    code_qa_convs = [r["messages"] for r in code_qa_recs]
+                    lang_counts: dict[str, int] = {}
+                    for sn in code_snippets:
+                        lang_counts[sn["language"]] = lang_counts.get(sn["language"], 0) + 1
+                    print(
+                        f"Kod akışından {len(code_snippets)} dosya çekildi ({lang_counts})",
+                        flush=True,
+                    )
+
             # İlk turda model henüz yoksa sabit tokenizer ve modeli oluştur
             if is_cold_start:
                 init_texts = [base_pretrain_text, new_corpus_chunk]
-                for conv in base_chat_convs:
+                if code_pretrain_chunk:
+                    init_texts.append(code_pretrain_chunk)
+                for conv in base_chat_convs + extra_chat_convs:
                     for msg in conv:
                         if msg.get("content"):
                             init_texts.append(msg["content"])
                 print(
-                    f"İlk tur: {len(articles)} başlangıç makalesiyle Byte-Level BPE tokenizer "
-                    f"eğitiliyor (hedef={vocab_size})...",
+                    f"İlk tur: {len(articles)} Vikipedi makalesi + {len(code_snippets)} kod dosyasıyla "
+                    f"Byte-Level BPE tokenizer eğitiliyor (hedef={vocab_size})...",
                     flush=True,
                 )
                 tokenizer = ByteBPETokenizer()
@@ -646,8 +687,10 @@ def run_continuous_learning(
 
             assert tokenizer is not None and model is not None and config is not None
 
-            # 1) Deneyim Tekrarlı (Replay) Ön-Eğitim: yeni makaleler + önceki birikimden rastgele parça + temel metin
+            # 1) Deneyim Tekrarlı (Replay) Ön-Eğitim: yeni Vikipedi + yeni kod akışı + önceki birikim + temel metin
             replay_parts = [new_corpus_chunk]
+            if code_pretrain_chunk:
+                replay_parts.append(code_pretrain_chunk)
             if base_pretrain_text:
                 replay_parts.append(base_pretrain_text)
             if corpus_path.exists():
@@ -677,7 +720,7 @@ def run_continuous_learning(
             )
             total_steps += pretrain_steps
 
-            # 2) Dengeli Sohbet Tazeleme + Yeni Vikipedi Soru-Cevap SFT
+            # 2) Dengeli Sohbet + Türkçe Kodlama + Vikipedi Soru-Cevap SFT
             all_wiki_convs = _load_jsonl_messages(wiki_sft_path)
             recent_wiki_convs = all_wiki_convs[-max(40, len(new_qa_records)) :]
             if len(all_wiki_convs) > len(recent_wiki_convs):
@@ -686,9 +729,9 @@ def run_continuous_learning(
             else:
                 replay_wiki_convs = []
 
-            # Temel selamlaşma ve sohbet örneklerini (sample_chat.jsonl) güçlü tut
-            repeated_base_chat = list(base_chat_convs) * max(1, int(base_chat_repeat))
-            sft_convs = repeated_base_chat + recent_wiki_convs + replay_wiki_convs
+            rep = max(1, int(base_chat_repeat))
+            repeated_base_chat = (list(base_chat_convs) + list(extra_chat_convs)) * rep
+            sft_convs = repeated_base_chat + recent_wiki_convs + replay_wiki_convs + code_qa_convs
             sft_dataset = ChatSFTDataset.from_messages(sft_convs, tokenizer, config.max_seq_len)
 
             sft_train_loss, sft_val_loss = _train_phase(
@@ -720,11 +763,19 @@ def run_continuous_learning(
                 f"Tur {round_idx} tamamlandı ({elapsed:.1f} sn) | "
                 f"pretrain_loss: {pt_train_loss:.4f} (val {pt_val_loss:.4f}) | "
                 f"sft_loss: {sft_train_loss:.4f} (val {sft_val_loss:.4f}) | "
-                f"toplam makale: {len(learned_titles)}",
+                f"makale: {len(learned_titles)} | kod dosyası: {total_code_snippets}",
                 flush=True,
             )
             print(f"  Canlı Test (Sohbet) -> 'Merhaba!': {greet_preview}", flush=True)
             print(f"  Canlı Test (Wiki)   -> '{sample_title} nedir?': {topic_preview}", flush=True)
+            if active_code_streamer is not None or extra_chat_convs:
+                code_preview = _preview_prompt_answer(
+                    model,
+                    tokenizer,
+                    "Python'da bir listenin içindeki çift sayıları nasıl filtrelerim?",
+                    device,
+                )
+                print(f"  Canlı Test (Kod)    -> Python çift filtre: {code_preview}", flush=True)
             print(f"  -> Checkpoint kaydedildi: {ckpt_path}", flush=True)
 
             if sleep_sec > 0 and (rounds == 0 or round_idx < rounds):
@@ -740,6 +791,7 @@ def run_continuous_learning(
         "completed_rounds": completed_rounds,
         "total_new_articles": total_new_articles,
         "total_learned_titles": len(learned_titles),
+        "total_code_snippets": total_code_snippets,
         "total_steps": total_steps,
         "checkpoint": str(ckpt_path),
         "tokenizer": str(tok_path),
@@ -747,7 +799,7 @@ def run_continuous_learning(
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="KedyAI sürekli Türkçe Vikipedi öğrenme aracı")
+    parser = argparse.ArgumentParser(description="KedyAI sürekli Türkçe Vikipedi + açık kod öğrenme aracı")
     parser.add_argument("--size", choices=["nano", "micro", "small"], default="micro", help="Model boyutu")
     parser.add_argument("--vocab-size", type=int, default=4096, help="İlk tur tokenizer sözlük boyutu")
     parser.add_argument("--rounds", type=int, default=50, help="Kaç tur öğrensin (0 = durdurulana kadar sürekli)")
@@ -763,6 +815,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="",
         help="Virgülle ayrılmış öğrenme konuları (boş bırakılırsa rastgele Türkçe Vikipedi)",
     )
+    parser.add_argument(
+        "--code-langs",
+        default="",
+        help="StarCoderData akışı için virgülle ayrılmış diller (ör. 'python,javascript,html,css,sql')",
+    )
+    parser.add_argument(
+        "--code-snippets-per-round",
+        type=int,
+        default=25,
+        help="Her turda StarCoderData akışından çekilecek temiz kod dosyası sayısı",
+    )
+    parser.add_argument(
+        "--code-dataset",
+        default="bigcode/starcoderdata",
+        help="Canlı kod akışı için HuggingFace veri seti adı",
+    )
     parser.add_argument("--pretrain-steps", type=int, default=120, help="Her turdaki ön-eğitim adım sayısı")
     parser.add_argument("--sft-steps", type=int, default=100, help="Her turdaki sohbet/SFT tazeleme adım sayısı")
     parser.add_argument("--batch-size", type=int, default=8, help="Batch boyutu")
@@ -771,12 +839,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--base-chat-repeat",
         type=int,
         default=2,
-        help="Temel sohbet verisinin (selamlaşma/kimlik) SFT içindeki ağırlık çarpanı",
+        help="Temel sohbet ve kodlama verisinin SFT içindeki ağırlık çarpanı",
     )
     parser.add_argument("--lr", type=float, default=3e-4, help="Ön-eğitim öğrenme hızı")
     parser.add_argument("--sft-lr", type=float, default=1.5e-4, help="SFT öğrenme hızı")
     parser.add_argument("--base-pretrain", default="data/sample_pretrain.txt", help="Temel Türkçe metin yolu")
     parser.add_argument("--base-chat", default="data/sample_chat.jsonl", help="Temel sohbet verisi yolu")
+    parser.add_argument(
+        "--extra-chat",
+        default="data/coding_chat.jsonl",
+        help="Ek Türkçe kodlama/sohbet JSONL yolu (boş bırakılırsa kullanılmaz)",
+    )
     parser.add_argument("--out-dir", default="checkpoints/wiki", help="Checkpoint ve günlük klasörü")
     parser.add_argument("--seed", type=int, default=42, help="Rastgelelik tohumu")
     parser.add_argument("--sleep-sec", type=float, default=1.0, help="Turlar arası kısa bekleme (sn)")
@@ -791,6 +864,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     topics = [t.strip() for t in args.topics.split(",") if t.strip()]
+    code_langs = [l.strip() for l in args.code_langs.split(",") if l.strip()]
 
     if args.test_fetch:
         print("Türkçe Vikipedi bağlantısı test ediliyor...", flush=True)
@@ -802,6 +876,15 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Başarılı! {len(arts)} örnek makale çekildi:", flush=True)
         for art in arts:
             print(f"  - {art['title']} ({len(art['text'])} karakter): {art['summary'][:120]}...", flush=True)
+
+        if code_langs:
+            print(f"\nKod akışı test ediliyor ({args.code_dataset}: {code_langs})...", flush=True)
+            streamer = StarCoderStream(languages=code_langs, dataset_name=args.code_dataset)
+            snippets = streamer.next_snippets(2)
+            print(f"Başarılı! {len(snippets)} kod dosyası çekildi:", flush=True)
+            for sn in snippets:
+                first_line = sn["content"].splitlines()[0][:90]
+                print(f"  - [{sn['language']}] ({sn['chars']} karakter): {first_line}", flush=True)
         return
 
     summary = run_continuous_learning(
@@ -812,6 +895,9 @@ def main(argv: list[str] | None = None) -> None:
         articles_per_round=args.articles_per_round,
         seed_articles=args.seed_articles,
         topics=topics,
+        code_langs=code_langs,
+        code_snippets_per_round=args.code_snippets_per_round,
+        code_dataset=args.code_dataset,
         pretrain_steps=args.pretrain_steps,
         sft_steps=args.sft_steps,
         batch_size=args.batch_size,
@@ -821,6 +907,7 @@ def main(argv: list[str] | None = None) -> None:
         sft_lr=args.sft_lr,
         base_pretrain=args.base_pretrain,
         base_chat=args.base_chat,
+        extra_chat=args.extra_chat or None,
         seed=args.seed,
         sleep_sec=args.sleep_sec,
     )

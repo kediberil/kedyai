@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from kedyai.code_stream import StarCoderStream, build_code_qa_records, clean_code_snippet
 from kedyai.dataset import ChatSFTDataset, PretrainDataset, format_chat_prompt
 from kedyai.github_sync import GitHubAutoSync
 from kedyai.model import KedyConfig, KedyLLM
@@ -574,3 +575,87 @@ def test_coding_chat_dataset_jsonl_is_valid_and_loadable() -> None:
     tok.train([coding_path.read_text(encoding="utf-8")[:4000]], vocab_size=320, min_frequency=2)
     ds = ChatSFTDataset.from_file(coding_path, tok, max_seq_len=256)
     assert len(ds) == len(lines)
+
+
+def test_starcoder_stream_filtering_round_robin_and_integration(tmp_path: Path) -> None:
+    # Minify / otomatik üretilmiş kod elenmeli
+    assert clean_code_snippet("// Auto-generated file\n" + "x = 1\n" * 20) is None
+    assert clean_code_snippet("x=" + "a" * 600 + "\n" * 4) is None
+
+    py_sample = (
+        "def ciftleri_bul(sayilar):\n"
+        "    sonuc = []\n"
+        "    for s in sayilar:\n"
+        "        if s % 2 == 0:\n"
+        "            sonuc.append(s)\n"
+        "    return sonuc\n\n"
+        "print(ciftleri_bul([1, 2, 3, 4, 5, 6]))\n"
+    )
+    js_sample = (
+        "function selamla(isim) {\n"
+        "  const mesaj = `Merhaba, ${isim}!`;\n"
+        "  console.log(mesaj);\n"
+        "  return mesaj;\n"
+        "}\n\n"
+        "selamla('KedyAI');\n"
+    )
+
+    fake_data = {
+        "python": [
+            {"content": "short"},  # çok kısa, atılmalı
+            {"content": py_sample},
+        ],
+        "javascript": [
+            {"content": js_sample},
+        ],
+    }
+
+    def fake_loader(ds_name: str, lang: str, tok: str | None):
+        return list(fake_data[lang])
+
+    streamer = StarCoderStream(
+        languages=["python", "javascript"],
+        token="hf_SECRETTOKEN123",
+        dataset_loader=fake_loader,
+    )
+    assert "hf_SECRETTOKEN123" not in streamer._redact("fail hf_SECRETTOKEN123")
+
+    snippets = streamer.next_snippets(2)
+    assert len(snippets) == 2
+    assert {s["language"] for s in snippets} == {"python", "javascript"}
+
+    qa_recs = build_code_qa_records(snippets)
+    assert len(qa_recs) == 2
+    assert any("ciftleri_bul" in r["messages"][1]["content"] for r in qa_recs)
+
+    # wiki_learner ile uçtan uca entegrasyon testi (Vikipedi + StarCoderStream + coding_chat)
+    def fake_wiki(n: int, exclude: set[str], topics: list[str]) -> list[dict]:
+        return [
+            {
+                "pageid": 301,
+                "title": "Python Programlama Dili",
+                "text": "Python, okunabilirliği yüksek ve yapay zeka projelerinde çok yaygın kullanılan güçlü bir programlama dilidir.",
+                "summary": "Python, okunabilir ve güçlü bir programlama dilidir.",
+            }
+        ]
+
+    res = run_continuous_learning(
+        out_dir=tmp_path / "wiki_plus_code",
+        size="nano",
+        vocab_size=340,
+        rounds=1,
+        articles_per_round=1,
+        seed_articles=1,
+        code_langs=["python", "javascript"],
+        code_snippets_per_round=2,
+        pretrain_steps=2,
+        sft_steps=2,
+        batch_size=2,
+        grad_accum=1,
+        sleep_sec=0.0,
+        article_fetcher=fake_wiki,
+        code_streamer=streamer,
+    )
+    assert res["completed_rounds"] == 1
+    assert res["total_code_snippets"] == 2
+    assert (tmp_path / "wiki_plus_code" / "checkpoint.pt").exists()
