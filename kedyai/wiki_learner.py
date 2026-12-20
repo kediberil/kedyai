@@ -65,6 +65,37 @@ _DISAMBIG_MARKERS = (
     "aşağıdaki anlamlara gelebilir",
 )
 
+# Türkçe Vikipedi'deki çok tekrarlı, düşük bilgi yoğunluklu köy/mahalle/taslak kalıpları
+_LOW_VALUE_TITLE_MARKERS = (
+    "listesi",
+    "(mahalle)",
+    "(köy)",
+    "(ilçe)",
+    "(anlam ayrımı)",
+)
+
+_LOW_VALUE_TEXT_MARKERS = (
+    "ilçesine bağlı mahalle",
+    "ilçesine bağlı bir mahalle",
+    "ilçesine bağlı köy",
+    "ilçesine bağlı bir köy",
+    "ilçesine bağlı belde",
+    "ilinin merkez ilçesine",
+    "deniz seviyesinden ortalama yüksekliği",
+    "ili merkez ilçesine bağlı",
+)
+
+
+def is_low_value_wiki_entry(title: str, text: str) -> bool:
+    """Köy/mahalle taslakları, anlam ayrımı veya liste sayfaları gibi tekrarlı maddeleri eler."""
+    t_low = (title or "").lower()
+    if any(m in t_low for m in _DISAMBIG_MARKERS) or any(m in t_low for m in _LOW_VALUE_TITLE_MARKERS):
+        return True
+    head_low = (text or "")[:360].lower()
+    if any(m in head_low for m in _DISAMBIG_MARKERS) or any(m in head_low for m in _LOW_VALUE_TEXT_MARKERS):
+        return True
+    return False
+
 
 def clean_wiki_text(raw: str) -> str:
     """Ham Vikipedi düz metninden bölüm başlıklarını ve sonundaki kaynakça kısmını temizler."""
@@ -161,15 +192,9 @@ def _pages_to_articles(
         title = str(page.get("title", "")).strip()
         if not title or title in exclude_titles:
             continue
-        lower_title = title.lower()
-        if any(m in lower_title for m in _DISAMBIG_MARKERS):
-            continue
 
         raw_extract = str(page.get("extract", ""))
-        if not raw_extract:
-            continue
-        head_lower = raw_extract[:240].lower()
-        if any(m in head_lower for m in _DISAMBIG_MARKERS):
+        if not raw_extract or is_low_value_wiki_entry(title, raw_extract):
             continue
 
         cleaned = clean_wiki_text(raw_extract)
@@ -197,7 +222,7 @@ def _pages_to_articles(
 def fetch_random_articles(
     count: int,
     exclude_titles: set[str] | None = None,
-    min_chars: int = 220,
+    min_chars: int = 420,
     max_attempts: int = 12,
 ) -> list[dict]:
     """Türkçe Vikipedi'den rastgele, daha önce öğrenilmemiş temiz makaleler çeker."""
@@ -232,7 +257,7 @@ def fetch_topic_articles(
     topics: list[str],
     count: int,
     exclude_titles: set[str] | None = None,
-    min_chars: int = 220,
+    min_chars: int = 420,
     rng: random.Random | None = None,
 ) -> list[dict]:
     """Verilen konularda Türkçe Vikipedi araması yapar; eksik kalırsa rastgele makale ekler."""
@@ -484,7 +509,7 @@ def run_continuous_learning(
     sft_lr: float = 1.5e-4,
     base_pretrain: str | Path = "data/sample_pretrain.txt",
     base_chat: str | Path = "data/sample_chat.jsonl",
-    extra_chat: str | Path | None = "data/coding_chat.jsonl",
+    extra_chat: str | Path | None = None,
     seed: int = 42,
     sleep_sec: float = 1.0,
     article_fetcher=None,
@@ -847,8 +872,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--base-chat", default="data/sample_chat.jsonl", help="Temel sohbet verisi yolu")
     parser.add_argument(
         "--extra-chat",
-        default="data/coding_chat.jsonl",
-        help="Ek Türkçe kodlama/sohbet JSONL yolu (boş bırakılırsa kullanılmaz)",
+        default="",
+        help="Ek sohbet/kodlama JSONL yolu (isteğe bağlı, boş bırakılırsa yalnızca temel Türkçe sohbet kullanılır)",
     )
     parser.add_argument("--out-dir", default="checkpoints/wiki", help="Checkpoint ve günlük klasörü")
     parser.add_argument("--seed", type=int, default=42, help="Rastgelelik tohumu")

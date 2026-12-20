@@ -21,10 +21,17 @@ from kedyai.tokenizer import (
     ByteBPETokenizer,
 )
 from kedyai.train import main as train_main, save_checkpoint
+from kedyai.polish_turkish import (
+    augment_turkish_convs,
+    filter_clean_wiki_convs,
+    polish_turkish_model,
+    tr_lower,
+)
 from kedyai.wiki_learner import (
     build_wiki_qa_records,
     clean_wiki_text,
     extract_summary,
+    is_low_value_wiki_entry,
     run_continuous_learning,
 )
 
@@ -659,3 +666,101 @@ def test_starcoder_stream_filtering_round_robin_and_integration(tmp_path: Path) 
     assert res["completed_rounds"] == 1
     assert res["total_code_snippets"] == 2
     assert (tmp_path / "wiki_plus_code" / "checkpoint.pt").exists()
+
+
+def test_turkish_polish_filtering_augmentation_and_sample_chat(tmp_path: Path) -> None:
+    import json
+
+    # 1) Genişletilmiş sample_chat.jsonl satırlarının tamamı geçerli olmalı
+    chat_path = Path("data/sample_chat.jsonl")
+    lines = [l for l in chat_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert len(lines) >= 180
+    for idx, line in enumerate(lines, start=1):
+        rec = json.loads(line)
+        msgs = rec.get("messages")
+        assert isinstance(msgs, list) and len(msgs) >= 3, f"sample_chat satır {idx} bozuk"
+
+    # 2) Köy/mahalle taslak filtresi çalışmalı
+    assert is_low_value_wiki_entry(
+        "Güzelyayla, Horasan",
+        "Güzelyayla, Erzurum ili Horasan ilçesine bağlı mahalledir.",
+    ) is True
+    assert is_low_value_wiki_entry(
+        "Şehristan",
+        "İlçesinin deniz seviyesinden ortalama yüksekliği 1.026 metredir.",
+    ) is True
+    assert is_low_value_wiki_entry(
+        "Uzay ajansları listesi",
+        "Ülkelerin uzay ajansları sıralanır.",
+    ) is True
+    assert is_low_value_wiki_entry(
+        "Fotosentez",
+        "Fotosentez, bitkilerin güneş ışığını kullanarak karbondioksit ve sudan besin ürettiği temel biyolojik süreçtir.",
+    ) is False
+
+    # 3) Türkçe küçük harf + noktalama varyasyonu
+    assert tr_lower("İSTANBUL ve IŞIK") == "istanbul ve ışık"
+    sample_convs = [
+        [
+            {"role": "system", "content": "Sistem"},
+            {"role": "user", "content": "İyi Akşamlar!"},
+            {"role": "assistant", "content": "İyi akşamlar!"},
+        ]
+    ]
+    aug = augment_turkish_convs(sample_convs)
+    assert len(aug) == 2
+    assert aug[1][1]["content"] == "iyi akşamlar"
+
+    # 4) Vikipedi temizleme filtresi
+    wiki_sft_mixed = [
+        [
+            {"role": "system", "content": "Sistem"},
+            {"role": "user", "content": "Güzelyayla, Horasan nedir?"},
+            {"role": "assistant", "content": "Güzelyayla, Erzurum ili Horasan ilçesine bağlı mahalledir. " * 4},
+        ],
+        [
+            {"role": "system", "content": "Sistem"},
+            {"role": "user", "content": "Fotosentez nedir?"},
+            {"role": "assistant", "content": "Fotosentez, bitkilerin güneş ışığını kullanarak karbondioksit ve sudan organik besin ve oksijen ürettiği hayati bir biyokimyasal süreçtir."},
+        ],
+    ]
+    cleaned = filter_clean_wiki_convs(wiki_sft_mixed, min_answer_chars=80)
+    assert len(cleaned) == 1
+    assert "Fotosentez" in cleaned[0][1]["content"]
+
+    # 5) Uçtan uca mini Türkçe dil cilası duman testi
+    tok = ByteBPETokenizer()
+    tok.train([chat_path.read_text(encoding="utf-8")[:5000]], vocab_size=320, min_frequency=2)
+    out_dir = tmp_path / "polish_run"
+    out_dir.mkdir()
+    tok_file = out_dir / "tokenizer.json"
+    tok.save(tok_file)
+    cfg = KedyConfig(vocab_size=tok.vocab_size, d_model=64, n_layers=1, n_heads=4, d_ff=128, max_seq_len=128)
+    model = KedyLLM(cfg)
+    ckpt_file = out_dir / "checkpoint.pt"
+    save_checkpoint(ckpt_file, model, cfg, mode="wiki_continuous", step=10, best_val_loss=5.0)
+
+    wiki_sft_file = out_dir / "wiki_sft.jsonl"
+    wiki_sft_file.write_text(
+        "\n".join(json.dumps({"messages": m}, ensure_ascii=False) for m in wiki_sft_mixed) + "\n",
+        encoding="utf-8",
+    )
+
+    res = polish_turkish_model(
+        checkpoint_path=ckpt_file,
+        tokenizer_path=tok_file,
+        out_dir=out_dir,
+        base_chat=chat_path,
+        wiki_sft=wiki_sft_file,
+        steps=2,
+        batch_size=2,
+        grad_accum=1,
+        eval_interval=2,
+        base_chat_repeat=1,
+        use_hf_turkish=False,
+    )
+    assert res["clean_wiki_used"] == 1
+    assert res["hf_turkish_used"] == 0
+    reloaded = torch.load(ckpt_file, map_location="cpu", weights_only=True)
+    assert reloaded["mode"] == "turkish_polish"
+    assert reloaded["step"] == 12

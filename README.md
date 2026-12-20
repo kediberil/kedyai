@@ -51,6 +51,7 @@ c:\kedyai\
 │   ├── github_sync.py    # Güvenli arka plan GitHub checkpoint senkronizasyonu
 │   ├── wiki_learner.py   # Canlı Türkçe Vikipedi + StarCoderData sürekli öğrenme motoru
 │   ├── code_stream.py    # 0 GB disk harcayan bigcode/starcoderdata kod akışı (streaming=True)
+│   ├── polish_turkish.py # Köy taslaklarını temizleyen + Türkçe sohbeti genişleten dil cilası
 │   ├── download_model.py # GitHub'daki son KedyAI ağırlığını bilgisayara indirir
 │   └── coder_chat.py     # QLoRA KedyAI Coder yerel (çevrimdışı) sohbet arayüzü
 ├── data\
@@ -155,6 +156,11 @@ Yerelde komut satırından denemek için:
 ```powershell
 .\.venv\Scripts\python.exe -m kedyai.wiki_learner --test-fetch --topics "yapay zeka,kediler"
 .\.venv\Scripts\python.exe -m kedyai.wiki_learner --size nano --vocab-size 1024 --seed-articles 10 --rounds 3 --articles-per-round 5 --pretrain-steps 20 --sft-steps 20 --grad-accum 1
+```
+
+- **Türkçe Dil Cilası (`kedyai.polish_turkish`):** Mevcut `checkpoints/wiki/checkpoint.pt` ağırlığı üstünde köy/mahalle taslaklarını eleyip 190+ günlük küçük/büyük harfli Türkçe sohbet + açık Türkçe soru-cevap verisiyle (`--use-hf-turkish`) akıcı Türkçe konuşma cilası yapar:
+```powershell
+.\.venv\Scripts\python.exe -m kedyai.polish_turkish --steps 1200 --use-hf-turkish
 ```
 
 ---
