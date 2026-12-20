@@ -10,7 +10,9 @@ import torch
 from kedyai.code_stream import StarCoderStream, build_code_qa_records, clean_code_snippet
 from kedyai.dataset import ChatSFTDataset, PretrainDataset, format_chat_prompt
 from kedyai.github_sync import GitHubAutoSync
+from kedyai.master_trainer import ShardHarvester, run_master_trainer
 from kedyai.model import KedyConfig, KedyLLM
+from kedyai.shard_worker import ShardPublisher, run_worker, sanitize_worker_id
 from kedyai.tokenizer import (
     ASSISTANT_ID,
     EOS_ID,
@@ -764,3 +766,101 @@ def test_turkish_polish_filtering_augmentation_and_sample_chat(tmp_path: Path) -
     reloaded = torch.load(ckpt_file, map_location="cpu", weights_only=True)
     assert reloaded["mode"] == "turkish_polish"
     assert reloaded["step"] == 12
+
+
+def test_distributed_workers_and_master_trainer_end_to_end(tmp_path: Path) -> None:
+    import subprocess
+
+    # Gerçek bir yerel bare Git deposu oluştur (GitHub'ı birebir taklit eder, ağ gerektirmez)
+    bare_repo = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", str(bare_repo)], check=True, capture_output=True)
+    repo_url = str(bare_repo)
+
+    # Geçersiz worker_id reddedilmeli
+    with pytest.raises(ValueError):
+        sanitize_worker_id("../bad/id")
+
+    # Token maskeleme kontrolü
+    pub_check = ShardPublisher(repo_url=repo_url, worker_id="pc1", token="ghp_TOPSECRET999")
+    assert "ghp_TOPSECRET999" not in pub_check._redact("err ghp_TOPSECRET999")
+
+    shared_article = {
+        "pageid": 501,
+        "title": "Fotosentez",
+        "text": "Fotosentez, bitkilerin güneş ışığını kullanarak karbondioksit ve sudan organik besin ve oksijen ürettiği hayati bir süreçtir.",
+        "summary": "Fotosentez, bitkilerin güneş ışığıyla besin ve oksijen üretme sürecidir.",
+    }
+    pc1_only = {
+        "pageid": 502,
+        "title": "Güneş Sistemi",
+        "text": "Güneş sistemi, merkezindeki Güneş ve onun çekim etkisi altında dönen sekiz gezegen ile uydulardan oluşan gök cismi topluluğudur.",
+        "summary": "Güneş sistemi, Güneş ve etrafında dönen sekiz gezegenden oluşur.",
+    }
+    pc2_only = {
+        "pageid": 503,
+        "title": "Rönesans",
+        "text": "Rönesans, Avrupa'da bilim, sanat, edebiyat ve felsefe alanlarında köklü yenilikler getiren büyük kültürel uyanış dönemidir.",
+        "summary": "Rönesans, Avrupa'da bilim ve sanatın yeniden doğuş dönemidir.",
+    }
+    village_stub = {
+        "pageid": 504,
+        "title": "Örnek Mahalle",
+        "text": "Örnek, Erzurum ili Horasan ilçesine bağlı mahalledir.",
+        "summary": "Erzurum ili Horasan ilçesine bağlı mahalledir.",
+    }
+
+    # İki farklı işçi (pc1 ve pc2) çakışmasız kendi dallarına push etsin
+    r_pc1 = run_worker(
+        worker_id="pc1",
+        repo_url=repo_url,
+        source="wiki",
+        items_per_shard=3,
+        rounds=1,
+        interval_sec=0.0,
+        article_fetcher=lambda n, ex, t: [shared_article, pc1_only, village_stub],
+    )
+    r_pc2 = run_worker(
+        worker_id="pc2",
+        repo_url=repo_url,
+        source="wiki",
+        items_per_shard=2,
+        rounds=1,
+        interval_sec=0.0,
+        article_fetcher=lambda n, ex, t: [shared_article, pc2_only],  # shared_article bilerek çakışmalı
+    )
+    assert r_pc1["pushed_shards"] == 1
+    assert r_pc1["total_items"] == 2  # village_stub işçi tarafında elendi
+    assert r_pc2["pushed_shards"] == 1
+    assert r_pc2["total_items"] == 2
+
+    # Master her iki işçi dalını otomatik keşfetmeli
+    harvester = ShardHarvester(repo_url=repo_url)
+    branches = harvester.discover_worker_branches()
+    assert branches == ["shards/pc1", "shards/pc2"]
+
+    # Master 2 döngü çalışsın: 1. döngüde 3 benzersiz makale (Fotosentez, Güneş Sistemi, Rönesans) eğitilmeli,
+    # 2. döngüde yeni shard olmadığı için tekrar eğitim yapılmamalı!
+    master_out = tmp_path / "master_ckpt"
+    m_res = run_master_trainer(
+        repo_url=repo_url,
+        out_dir=master_out,
+        size="nano",
+        vocab_size=340,
+        pretrain_steps=2,
+        sft_steps=2,
+        batch_size=2,
+        grad_accum=1,
+        base_chat_repeat=1,
+        poll_sec=0.0,
+        cycles=2,
+        min_items_to_train=1,
+        resume_github=False,
+        enable_github_sync=False,
+    )
+    assert m_res["trained_cycles"] == 1
+    assert m_res["total_shards_ingested"] == 2
+    assert m_res["total_ingested_items"] == 3  # shared_article tekilleştirildi (2 + 2 - 1 = 3)
+    assert (master_out / "checkpoint.pt").is_file()
+    assert (master_out / "tokenizer.json").is_file()
+    ckpt = torch.load(master_out / "checkpoint.pt", map_location="cpu", weights_only=True)
+    assert ckpt["mode"] == "cluster_master"

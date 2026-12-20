@@ -52,15 +52,19 @@ c:\kedyai\
 │   ├── wiki_learner.py   # Canlı Türkçe Vikipedi + StarCoderData sürekli öğrenme motoru
 │   ├── code_stream.py    # 0 GB disk harcayan bigcode/starcoderdata kod akışı (streaming=True)
 │   ├── polish_turkish.py # Köy taslaklarını temizleyen + Türkçe sohbeti genişleten dil cilası
+│   ├── shard_worker.py   # 5+ PC / CPU Colab için çakışmasız dağıtık veri toplayıcı işçi
+│   ├── master_trainer.py # Tüm işçi dallarını (shards/*) toplayıp tek GPU'da eğiten ana eğitimci
 │   ├── download_model.py # GitHub'daki son KedyAI ağırlığını bilgisayara indirir
 │   └── coder_chat.py     # QLoRA KedyAI Coder yerel (çevrimdışı) sohbet arayüzü
 ├── data\
 │   ├── sample_pretrain.txt   # Başlangıç Türkçe ön-eğitim metni
-│   ├── sample_chat.jsonl     # Başlangıç Türkçe sohbet veri seti (100 diyalog)
+│   ├── sample_chat.jsonl     # Başlangıç Türkçe sohbet veri seti (190 diyalog)
 │   └── coding_chat.jsonl     # Türkçe çoklu-dil kodlama soru-cevap veri seti
 ├── notebooks\
 │   ├── kedyai_colab.ipynb            # Temel Google Colab GPU eğitim defteri
 │   ├── kedyai_wiki_continuous.ipynb  # Ayrıntılı rehber + canlı Vikipedi sürekli öğrenme defteri
+│   ├── kedyai_worker_colab.ipynb     # 5+ PC / ücretsiz CPU Colab veri toplayıcı işçi defteri
+│   ├── kedyai_master_colab.ipynb     # 1 GPU ana eğitimci (tüm işçilerin verisini tek beyinde eğitir)
 │   ├── kedyai_coder_lora.ipynb       # KedyAI Coder (Qwen2.5-Coder-3B + 4-bit QLoRA) defteri
 │   └── kedyai_all_in_one.ipynb       # Tek defterde hem Sıfırdan Vikipedi AI hem 3B QLoRA Coder!
 ├── tests\
@@ -162,6 +166,16 @@ Yerelde komut satırından denemek için:
 ```powershell
 .\.venv\Scripts\python.exe -m kedyai.polish_turkish --steps 1200 --use-hf-turkish
 ```
+
+---
+
+## Çoklu Cihaz / 5+ Colab Dağıtık Mimari (İşçiler + 1 Ana GPU)
+
+Birden fazla PC veya ücretsiz CPU Google Colab sekmesini **sıfır Git çakışmasıyla** KedyAI'yı beslemek için:
+1. **İşçi cihazlar (`pc1`, `pc2`, `pc3`, `pc4`, `pc5`... — ücretsiz CPU Colab yeterlidir):**
+   [notebooks/kedyai_worker_colab.ipynb](notebooks/kedyai_worker_colab.ipynb) defterini her cihazda farklı `WORKER_ID` ile çalıştır. Her işçi yalnızca kendi `shards/<worker_id>` dalına temiz veri paketleri gönderir (`wiki`, `hf_turkish`, ileride `code` veya `custom`).
+2. **1 Ana GPU Eğitimcisi (Master Trainer):**
+   [notebooks/kedyai_master_colab.ipynb](notebooks/kedyai_master_colab.ipynb) defterini 1 GPU'lu Colab'da aç. Tüm `shards/*` dallarını otomatik keşfeder, SHA-256 hash ile tekilleştirir, köy/mahalle taslaklarını eler ve tek KedyAI beyninde eğitip `weights` / `latest-checkpoint` üzerine yedekler.
 
 ---
 
