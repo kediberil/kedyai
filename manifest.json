@@ -1,0 +1,29 @@
+{
+  "worker_id": "pc1",
+  "branch": "shards/pc1",
+  "source": "wiki",
+  "updated_at": "2026-12-20T07:27:50Z",
+  "latest_shard": "shard_pc1_20261220_072750_0018.jsonl",
+  "latest_count": 50,
+  "total_shards": 18,
+  "shards": [
+    "shard_pc1_20261220_072054_0001.jsonl",
+    "shard_pc1_20261220_072116_0002.jsonl",
+    "shard_pc1_20261220_072139_0003.jsonl",
+    "shard_pc1_20261220_072201_0004.jsonl",
+    "shard_pc1_20261220_072224_0005.jsonl",
+    "shard_pc1_20261220_072246_0006.jsonl",
+    "shard_pc1_20261220_072309_0007.jsonl",
+    "shard_pc1_20261220_072332_0008.jsonl",
+    "shard_pc1_20261220_072356_0009.jsonl",
+    "shard_pc1_20261220_072421_0010.jsonl",
+    "shard_pc1_20261220_072445_0011.jsonl",
+    "shard_pc1_20261220_072512_0012.jsonl",
+    "shard_pc1_20261220_072538_0013.jsonl",
+    "shard_pc1_20261220_072603_0014.jsonl",
+    "shard_pc1_20261220_072630_0015.jsonl",
+    "shard_pc1_20261220_072657_0016.jsonl",
+    "shard_pc1_20261220_072722_0017.jsonl",
+    "shard_pc1_20261220_072750_0018.jsonl"
+  ]
+}
