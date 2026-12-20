@@ -1,0 +1,13 @@
+{
+  "worker_id": "pc1_tekno",
+  "branch": "shards/pc1_tekno",
+  "source": "wiki",
+  "updated_at": "2026-12-20T07:28:25Z",
+  "latest_shard": "shard_pc1_tekno_20261220_072825_0002.jsonl",
+  "latest_count": 80,
+  "total_shards": 2,
+  "shards": [
+    "shard_pc1_tekno_20261220_072818_0001.jsonl",
+    "shard_pc1_tekno_20261220_072825_0002.jsonl"
+  ]
+}
