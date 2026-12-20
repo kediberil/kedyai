@@ -169,13 +169,16 @@ Yerelde komut satırından denemek için:
 
 ---
 
-## Çoklu Cihaz / 5+ Colab Dağıtık Mimari (İşçiler + 1 Ana GPU)
+## Çoklu Cihaz / 2+ İşçi + 1 Ana GPU Dağıtık Mimari
 
-Birden fazla PC veya ücretsiz CPU Google Colab sekmesini **sıfır Git çakışmasıyla** KedyAI'yı beslemek için:
-1. **İşçi cihazlar (`pc1`, `pc2`, `pc3`, `pc4`, `pc5`... — ücretsiz CPU Colab yeterlidir):**
-   [notebooks/kedyai_worker_colab.ipynb](notebooks/kedyai_worker_colab.ipynb) defterini her cihazda farklı `WORKER_ID` ile çalıştır. Her işçi yalnızca kendi `shards/<worker_id>` dalına temiz veri paketleri gönderir (`wiki`, `hf_turkish`, ileride `code` veya `custom`).
+İki işçi bilgisayara sıkıştırılmış maksimum verim düzeni (isteğe göre 3+ PC de eklenebilir, **sıfır Git çakışması**):
+1. **İşçi cihazlar (ücretsiz CPU Colab yeterlidir — 0 GPU kredisi!):**
+   [notebooks/kedyai_worker_colab.ipynb](notebooks/kedyai_worker_colab.ipynb) defterini aç:
+   - **1. PC (`WORKER_ID = 'pc1'`):** Tüm 25+ konulu temiz Türkçe Vikipedi (`shards/pc1`, 50 makale/paket, köy/mahalle taslakları elenir).
+   - **2. PC (`WORKER_ID = 'pc2'`):** Tüm açık doğal Türkçe sohbet & soru-cevap verisi (`shards/pc2`, 80 diyalog/paket).
+   - *(İleride 3. PC eklersen `'pc3'` otomatik kodlama akışına hazırdır.)*
 2. **1 Ana GPU Eğitimcisi (Master Trainer):**
-   [notebooks/kedyai_master_colab.ipynb](notebooks/kedyai_master_colab.ipynb) defterini 1 GPU'lu Colab'da aç. Tüm `shards/*` dallarını otomatik keşfeder, SHA-256 hash ile tekilleştirir, köy/mahalle taslaklarını eler ve tek KedyAI beyninde eğitip `weights` / `latest-checkpoint` üzerine yedekler.
+   [notebooks/kedyai_master_colab.ipynb](notebooks/kedyai_master_colab.ipynb) defterini 1 GPU'lu Colab'da aç. Tüm `shards/*` dallarını otomatik keşfeder, SHA-256 hash ile tekilleştirir ve tek KedyAI beyninde eğitip `weights` / `latest-checkpoint` üzerine yedekler.
 
 ---
 
