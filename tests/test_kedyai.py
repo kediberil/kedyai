@@ -21,6 +21,9 @@ from kedyai.tokenizer import (
     SYSTEM_ID,
     USER_ID,
     ByteBPETokenizer,
+    PretrainedGPT2Tokenizer,
+    _GPT2_BYTE_ENCODER,
+    load_tokenizer,
 )
 from kedyai.train import main as train_main, save_checkpoint
 from kedyai.polish_turkish import (
@@ -864,3 +867,44 @@ def test_distributed_workers_and_master_trainer_end_to_end(tmp_path: Path) -> No
     assert (master_out / "tokenizer.json").is_file()
     ckpt = torch.load(master_out / "checkpoint.pt", map_location="cpu", weights_only=True)
     assert ckpt["mode"] == "cluster_master"
+
+
+def test_pretrained_gpt2_tokenizer_offline_roundtrip_special_and_save_load(tmp_path: Path) -> None:
+    # 256 temel GPT-2 bayt sembolü + birkaç Türkçe/kod birleştirmesiyle çevrimdışı GPT-2 BPE testi
+    base_vocab = {_GPT2_BYTE_ENCODER[b]: b for b in range(256)}
+    next_id = 256
+    merges = [("d", "e"), ("de", "f"), ("k", "a"), ("ka", "n"), ("kan", "k"), ("kank", "a")]
+    for a, b in merges:
+        base_vocab[a + b] = next_id
+        next_id += 1
+
+    tok = PretrainedGPT2Tokenizer(hf_vocab=base_vocab, merges=merges, hf_model="mock/turkish-gpt2")
+    assert tok.vocab_size == 6 + next_id
+
+    sample = "<|system|>KedyAI<|eos|><|user|>Selam kanka! çğıİöşü def topla(a, b): return a + b<|eos|><|assistant|>"
+    ids = tok.encode(sample, allow_special=True)
+    assert ids[0] == SYSTEM_ID
+    assert USER_ID in ids
+    assert EOS_ID in ids
+    assert ids[-1] == ASSISTANT_ID
+    # Özel token dışındaki tüm ID'ler >= 6 olmalı
+    assert all(i >= 0 and i < tok.vocab_size for i in ids)
+    assert tok.decode(ids, skip_special=False) == sample
+    assert "kanka" in tok.decode(ids, skip_special=True)
+    assert "çğıİöşü" in tok.decode(ids, skip_special=True)
+
+    # Tek JSON dosyasına kaydet ve load_tokenizer ile otomatik tür algılayarak geri yükle
+    tok_path = tmp_path / "tokenizer.json"
+    tok.save(tok_path)
+    reloaded = load_tokenizer(tok_path)
+    assert isinstance(reloaded, PretrainedGPT2Tokenizer)
+    assert reloaded.vocab_size == tok.vocab_size
+    assert reloaded.encode(sample) == ids
+    assert reloaded.decode(ids, skip_special=False) == sample
+
+    # KedyLLM ile doğrudan çalışabilmeli
+    cfg = KedyConfig(vocab_size=reloaded.vocab_size, d_model=64, n_layers=1, n_heads=4, d_ff=128, max_seq_len=64)
+    model = KedyLLM(cfg)
+    x = torch.tensor([ids[:16]], dtype=torch.long)
+    logits, _ = model(x)
+    assert logits.shape == (1, 16, reloaded.vocab_size)

@@ -31,7 +31,7 @@ from kedyai.github_sync import GitHubAutoSync
 from kedyai.model import KedyConfig, KedyLLM
 from kedyai.polish_turkish import augment_turkish_convs, filter_clean_wiki_convs
 from kedyai.shard_worker import compute_item_hash
-from kedyai.tokenizer import ByteBPETokenizer
+from kedyai.tokenizer import ByteBPETokenizer, PretrainedGPT2Tokenizer, load_tokenizer
 from kedyai.train import save_checkpoint, set_seed
 from kedyai.wiki_learner import (
     _load_jsonl_messages,
@@ -186,6 +186,7 @@ def run_master_trainer(
     out_dir: str | Path = "checkpoints/wiki",
     size: str = "small",
     vocab_size: int = 4096,
+    hf_tokenizer: str | None = None,
     pretrain_steps: int = 120,
     sft_steps: int = 120,
     batch_size: int = 8,
@@ -263,7 +264,7 @@ def run_master_trainer(
     best_val_loss = float("inf")
 
     if ckpt_path.is_file() and tok_path.is_file():
-        tokenizer = ByteBPETokenizer.load(tok_path)
+        tokenizer = load_tokenizer(tok_path)
         ckpt = torch.load(ckpt_path, map_location=device, weights_only=True)
         config = KedyConfig(**ckpt["config"])
         model = KedyLLM(config).to(device)
@@ -354,13 +355,17 @@ def run_master_trainer(
 
             # İlk kez sıfırdan başlıyorsak tokenizer ve modeli oluştur
             if tokenizer is None or model is None or config is None:
-                init_texts = [base_pretrain_text, new_corpus_chunk]
-                for conv in aug_base_chat + new_convs:
-                    for msg in conv:
-                        if msg.get("content"):
-                            init_texts.append(msg["content"])
-                tokenizer = ByteBPETokenizer()
-                tokenizer.train(init_texts, vocab_size=vocab_size, min_frequency=2)
+                if hf_tokenizer:
+                    print(f"Hazır HuggingFace tokenizer indiriliyor: {hf_tokenizer} ...", flush=True)
+                    tokenizer = PretrainedGPT2Tokenizer.from_huggingface(hf_tokenizer)
+                else:
+                    init_texts = [base_pretrain_text, new_corpus_chunk]
+                    for conv in aug_base_chat + new_convs:
+                        for msg in conv:
+                            if msg.get("content"):
+                                init_texts.append(msg["content"])
+                    tokenizer = ByteBPETokenizer()
+                    tokenizer.train(init_texts, vocab_size=vocab_size, min_frequency=2)
                 tokenizer.save(tok_path)
                 config = KedyConfig.from_preset(size, vocab_size=tokenizer.vocab_size)
                 model = KedyLLM(config).to(device)
@@ -486,6 +491,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--out-dir", default="checkpoints/wiki", help="Checkpoint ve günlük klasörü")
     parser.add_argument("--size", choices=["nano", "micro", "small"], default="small", help="Yeni model boyutu")
     parser.add_argument("--vocab-size", type=int, default=4096, help="Yeni tokenizer sözlük boyutu")
+    parser.add_argument(
+        "--hf-tokenizer",
+        default=None,
+        help="Hazır HuggingFace GPT-2 BPE tokenizer reposu (örn: ytu-ce-cosmos/turkish-gpt2)",
+    )
     parser.add_argument("--pretrain-steps", type=int, default=120, help="Her paket grubundaki ön-eğitim adımı")
     parser.add_argument("--sft-steps", type=int, default=120, help="Her paket grubundaki Türkçe SFT adımı")
     parser.add_argument("--batch-size", type=int, default=8, help="Batch boyutu")
@@ -515,6 +525,7 @@ def main(argv: list[str] | None = None) -> None:
         out_dir=args.out_dir,
         size=args.size,
         vocab_size=args.vocab_size,
+        hf_tokenizer=args.hf_tokenizer,
         pretrain_steps=args.pretrain_steps,
         sft_steps=args.sft_steps,
         batch_size=args.batch_size,

@@ -31,7 +31,7 @@ from kedyai.chat import DEFAULT_SYSTEM
 from kedyai.code_stream import StarCoderStream, build_code_qa_records, format_code_for_pretrain
 from kedyai.dataset import ChatSFTDataset, PretrainDataset, format_chat_prompt
 from kedyai.model import KedyConfig, KedyLLM
-from kedyai.tokenizer import ByteBPETokenizer, EOS_ID
+from kedyai.tokenizer import ByteBPETokenizer, EOS_ID, PretrainedGPT2Tokenizer, load_tokenizer
 from kedyai.train import (
     build_optimizer,
     evaluate,
@@ -493,6 +493,7 @@ def run_continuous_learning(
     out_dir: str | Path = "checkpoints/wiki",
     size: str = "micro",
     vocab_size: int = 4096,
+    hf_tokenizer: str | None = None,
     rounds: int = 50,
     articles_per_round: int = 30,
     seed_articles: int = 60,
@@ -606,7 +607,7 @@ def run_continuous_learning(
     best_val_loss = float("inf")
 
     if ckpt_path.exists() and tok_path.exists():
-        tokenizer = ByteBPETokenizer.load(tok_path)
+        tokenizer = load_tokenizer(tok_path)
         ckpt = torch.load(ckpt_path, map_location=device, weights_only=True)
         config = KedyConfig(**ckpt["config"])
         if config.vocab_size != tokenizer.vocab_size:
@@ -687,20 +688,24 @@ def run_continuous_learning(
 
             # İlk turda model henüz yoksa sabit tokenizer ve modeli oluştur
             if is_cold_start:
-                init_texts = [base_pretrain_text, new_corpus_chunk]
-                if code_pretrain_chunk:
-                    init_texts.append(code_pretrain_chunk)
-                for conv in base_chat_convs + extra_chat_convs:
-                    for msg in conv:
-                        if msg.get("content"):
-                            init_texts.append(msg["content"])
-                print(
-                    f"İlk tur: {len(articles)} Vikipedi makalesi + {len(code_snippets)} kod dosyasıyla "
-                    f"Byte-Level BPE tokenizer eğitiliyor (hedef={vocab_size})...",
-                    flush=True,
-                )
-                tokenizer = ByteBPETokenizer()
-                tokenizer.train(init_texts, vocab_size=vocab_size, min_frequency=2)
+                if hf_tokenizer:
+                    print(f"İlk tur: Hazır HuggingFace tokenizer yükleniyor: {hf_tokenizer} ...", flush=True)
+                    tokenizer = PretrainedGPT2Tokenizer.from_huggingface(hf_tokenizer)
+                else:
+                    init_texts = [base_pretrain_text, new_corpus_chunk]
+                    if code_pretrain_chunk:
+                        init_texts.append(code_pretrain_chunk)
+                    for conv in base_chat_convs + extra_chat_convs:
+                        for msg in conv:
+                            if msg.get("content"):
+                                init_texts.append(msg["content"])
+                    print(
+                        f"İlk tur: {len(articles)} Vikipedi makalesi + {len(code_snippets)} kod dosyasıyla "
+                        f"Byte-Level BPE tokenizer eğitiliyor (hedef={vocab_size})...",
+                        flush=True,
+                    )
+                    tokenizer = ByteBPETokenizer()
+                    tokenizer.train(init_texts, vocab_size=vocab_size, min_frequency=2)
                 tokenizer.save(tok_path)
                 config = KedyConfig.from_preset(size, vocab_size=tokenizer.vocab_size)
                 model = KedyLLM(config).to(device)
@@ -827,6 +832,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="KedyAI sürekli Türkçe Vikipedi + açık kod öğrenme aracı")
     parser.add_argument("--size", choices=["nano", "micro", "small"], default="micro", help="Model boyutu")
     parser.add_argument("--vocab-size", type=int, default=4096, help="İlk tur tokenizer sözlük boyutu")
+    parser.add_argument(
+        "--hf-tokenizer",
+        default=None,
+        help="Hazır HuggingFace GPT-2 BPE tokenizer reposu (örn: ytu-ce-cosmos/turkish-gpt2)",
+    )
     parser.add_argument("--rounds", type=int, default=50, help="Kaç tur öğrensin (0 = durdurulana kadar sürekli)")
     parser.add_argument("--articles-per-round", type=int, default=30, help="Her turda çekilecek yeni Vikipedi makalesi")
     parser.add_argument(
@@ -916,6 +926,7 @@ def main(argv: list[str] | None = None) -> None:
         out_dir=args.out_dir,
         size=args.size,
         vocab_size=args.vocab_size,
+        hf_tokenizer=args.hf_tokenizer,
         rounds=args.rounds,
         articles_per_round=args.articles_per_round,
         seed_articles=args.seed_articles,

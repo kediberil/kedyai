@@ -28,7 +28,7 @@ from torch.utils.data import DataLoader
 from kedyai.chat import DEFAULT_SYSTEM
 from kedyai.dataset import ChatSFTDataset
 from kedyai.model import KedyConfig, KedyLLM
-from kedyai.tokenizer import ByteBPETokenizer
+from kedyai.tokenizer import load_tokenizer
 from kedyai.train import (
     build_optimizer,
     evaluate,
@@ -190,7 +190,7 @@ def polish_turkish_model(
     amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) else torch.float16
     use_scaler = use_amp and amp_dtype == torch.float16
 
-    tokenizer = ByteBPETokenizer.load(tok_file)
+    tokenizer = load_tokenizer(tok_file)
     ckpt = torch.load(ckpt_file, map_location=device, weights_only=True)
     config = KedyConfig(**ckpt["config"])
     model = KedyLLM(config).to(device)

@@ -21,7 +21,7 @@ from torch.utils.data import DataLoader, Subset
 
 from kedyai.dataset import ChatSFTDataset, PretrainDataset, format_chat_prompt
 from kedyai.model import KedyConfig, KedyLLM
-from kedyai.tokenizer import ByteBPETokenizer, EOS_ID
+from kedyai.tokenizer import ByteBPETokenizer, EOS_ID, PretrainedGPT2Tokenizer, load_tokenizer
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -231,6 +231,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=1024,
         help="Yeni tokenizer eğitilirken hedef sözlük boyutu",
     )
+    parser.add_argument(
+        "--hf-tokenizer",
+        default=None,
+        help="Hazır HuggingFace GPT-2 BPE tokenizer reposu (örn: ytu-ce-cosmos/turkish-gpt2)",
+    )
     parser.add_argument("--steps", type=int, default=200, help="Toplam optimizasyon adımı")
     parser.add_argument("--batch-size", type=int, default=8, help="Batch boyutu")
     parser.add_argument("--grad-accum", type=int, default=1, help="Gradyan biriktirme adımı")
@@ -272,7 +277,7 @@ def main(argv: list[str] | None = None) -> None:
             tok_path = default_tok
 
     if tok_path.exists():
-        tokenizer = ByteBPETokenizer.load(tok_path)
+        tokenizer = load_tokenizer(tok_path)
         print(f"Tokenizer yüklendi: {tok_path} (sözlük boyutu: {tokenizer.vocab_size})")
         # Çıktı klasöründe de eşleşen tokenizer.json başlangıçta bulunsun (erken kesintide kaybolmasın)
         out_tok_init = out_dir / "tokenizer.json"
@@ -283,10 +288,14 @@ def main(argv: list[str] | None = None) -> None:
             raise FileNotFoundError(
                 f"Checkpoint devamı/SFT için tokenizer dosyası bulunamadı: {tok_path}"
             )
-        print(f"Yeni Byte-Level BPE tokenizer eğitiliyor (hedef: {args.vocab_size})...")
-        texts = _extract_texts_for_tokenizer(data_path, args.mode)
-        tokenizer = ByteBPETokenizer()
-        tokenizer.train(texts, vocab_size=args.vocab_size, min_frequency=2)
+        if args.hf_tokenizer:
+            print(f"Hazır HuggingFace tokenizer indiriliyor: {args.hf_tokenizer} ...")
+            tokenizer = PretrainedGPT2Tokenizer.from_huggingface(args.hf_tokenizer)
+        else:
+            print(f"Yeni Byte-Level BPE tokenizer eğitiliyor (hedef: {args.vocab_size})...")
+            texts = _extract_texts_for_tokenizer(data_path, args.mode)
+            tokenizer = ByteBPETokenizer()
+            tokenizer.train(texts, vocab_size=args.vocab_size, min_frequency=2)
         saved_tok = out_dir / "tokenizer.json"
         tokenizer.save(saved_tok)
         print(f"Tokenizer kaydedildi: {saved_tok} (gerçek sözlük boyutu: {tokenizer.vocab_size})")

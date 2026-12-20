@@ -162,7 +162,12 @@ Yerelde komut satırından denemek için:
 .\.venv\Scripts\python.exe -m kedyai.wiki_learner --size nano --vocab-size 1024 --seed-articles 10 --rounds 3 --articles-per-round 5 --pretrain-steps 20 --sft-steps 20 --grad-accum 1
 ```
 
-- **Türkçe Dil Cilası (`kedyai.polish_turkish`):** Mevcut `checkpoints/wiki/checkpoint.pt` ağırlığı üstünde köy/mahalle taslaklarını eleyip 190+ günlük küçük/büyük harfli Türkçe sohbet + açık Türkçe soru-cevap verisiyle (`--use-hf-turkish`) akıcı Türkçe konuşma cilası yapar:
+- **Hazır Türkçe Tokenizer Desteği (`--hf-tokenizer`):** Sinir ağı ağırlıkları hâlâ **%100 sıfırdan** kalmak üzere, 100 GB Türkçe metinle eğitilmiş **`ytu-ce-cosmos/turkish-gpt2`** (50.257 GPT-2 BPE sözlük + 6 KedyAI özel tokenı = 50.263) veya başka bir açık GPT-2 BPE tokenizer'ını sıfır harici bağımlılıkla (`PretrainedGPT2Tokenizer`) takabilirsin:
+```powershell
+.\.venv\Scripts\python.exe -m kedyai.train --mode pretrain --size small --hf-tokenizer ytu-ce-cosmos/turkish-gpt2 --data data\sample_pretrain.txt --steps 200
+```
+
+- **Türkçe Dil Cilası (`kedyai.polish_turkish`):** Mevcut `checkpoints/wiki/checkpoint.pt` ağırlığı üstünde köy/mahalle taslaklarını eleyip 240+ günlük küçük/büyük harfli Türkçe sohbet + açık Türkçe soru-cevap verisiyle (`--use-hf-turkish`) akıcı Türkçe konuşma cilası yapar:
 ```powershell
 .\.venv\Scripts\python.exe -m kedyai.polish_turkish --steps 1200 --use-hf-turkish
 ```

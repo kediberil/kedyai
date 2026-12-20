@@ -14,7 +14,7 @@ import torch
 
 from kedyai.dataset import format_chat_prompt
 from kedyai.model import KedyConfig, KedyLLM
-from kedyai.tokenizer import ByteBPETokenizer, EOS_ID
+from kedyai.tokenizer import ByteBPETokenizer, EOS_ID, load_tokenizer
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -95,8 +95,8 @@ def load_model_and_tokenizer(
     checkpoint_path: str | Path,
     tokenizer_path: str | Path,
     device: torch.device,
-) -> tuple[KedyLLM, ByteBPETokenizer]:
-    tokenizer = ByteBPETokenizer.load(tokenizer_path)
+):
+    tokenizer = load_tokenizer(tokenizer_path)
     ckpt = torch.load(Path(checkpoint_path), map_location=device, weights_only=True)
     config = KedyConfig(**ckpt["config"])
     model = KedyLLM(config).to(device)
