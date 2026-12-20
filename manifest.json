@@ -1,0 +1,14 @@
+{
+  "worker_id": "pc1_bilim",
+  "branch": "shards/pc1_bilim",
+  "source": "wiki",
+  "updated_at": "2026-12-20T07:28:29Z",
+  "latest_shard": "shard_pc1_bilim_20261220_072828_0003.jsonl",
+  "latest_count": 80,
+  "total_shards": 3,
+  "shards": [
+    "shard_pc1_bilim_20261220_072813_0001.jsonl",
+    "shard_pc1_bilim_20261220_072820_0002.jsonl",
+    "shard_pc1_bilim_20261220_072828_0003.jsonl"
+  ]
+}
