@@ -244,6 +244,12 @@ def run_master_trainer(
     base_pretrain_text = Path(base_pretrain).read_text(encoding="utf-8") if Path(base_pretrain).exists() else ""
     raw_base_chat = _load_jsonl_messages(Path(base_chat))
     aug_base_chat = augment_turkish_convs(raw_base_chat)
+    coding_chat_path = Path("data/coding_chat.jsonl")
+    aug_coding_chat = (
+        augment_turkish_convs(_load_jsonl_messages(coding_chat_path))
+        if coding_chat_path.is_file()
+        else []
+    )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_amp = device.type == "cuda"
@@ -392,11 +398,13 @@ def run_master_trainer(
                     )
                     total_steps += pretrain_steps
 
-            # 2) Temiz Türkçe Sohbet + İşçilerden Gelen Yeni SFT
+            # 2) Temiz Türkçe Sohbet + İşçilerden Gelen Yeni SFT (kodlama işçisi aktifse Türkçe kodlama SFT'si de otomatik devreye girer)
             all_pool = filter_clean_wiki_convs(_load_jsonl_messages(wiki_sft_path), min_answer_chars=20, max_answer_chars=700)
             replay_pool = rng.sample(all_pool, k=min(80, len(all_pool))) if all_pool else []
             repeated_base = aug_base_chat * max(1, int(base_chat_repeat))
-            sft_convs = repeated_base + new_convs + replay_pool
+            has_code_items = any(str(it.get("source", "")).startswith("code") for it in new_items)
+            coding_boost = (aug_coding_chat * 2) if (has_code_items and aug_coding_chat) else []
+            sft_convs = repeated_base + coding_boost + new_convs + replay_pool
 
             sft_train_loss, sft_val_loss = 0.0, 0.0
             if sft_convs and sft_steps > 0:
