@@ -1,0 +1,13 @@
+{
+  "worker_id": "pc1_w4",
+  "branch": "shards/pc1_w4",
+  "source": "wiki",
+  "updated_at": "2026-12-20T07:33:19Z",
+  "latest_shard": "shard_pc1_w4_20261220_073317_0001.jsonl",
+  "latest_count": 76,
+  "total_shards": 2,
+  "shards": [
+    "shard_pc1_w4_20261220_073121_0001.jsonl",
+    "shard_pc1_w4_20261220_073317_0001.jsonl"
+  ]
+}
