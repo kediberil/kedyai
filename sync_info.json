@@ -1,0 +1,24 @@
+{
+  "updated_at": "2026-12-21T06:55:23Z",
+  "source_dir": "checkpoints/wiki",
+  "mode": "github_release",
+  "files": [
+    {
+      "name": "checkpoint.pt",
+      "size_mb": 130.58
+    },
+    {
+      "name": "tokenizer.json",
+      "size_mb": 0.17
+    },
+    {
+      "name": "learned_articles.jsonl",
+      "size_mb": 16.7
+    }
+  ],
+  "release_tag": "latest-checkpoint",
+  "download_urls": {
+    "checkpoint.pt": "https://github.com/kediberil/kedyai/releases/download/latest-checkpoint/checkpoint.pt",
+    "tokenizer.json": "https://github.com/kediberil/kedyai/releases/download/latest-checkpoint/tokenizer.json"
+  }
+}
