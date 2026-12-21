@@ -1,0 +1,12 @@
+{
+  "worker_id": "pc2_w30",
+  "branch": "shards/pc2_w30",
+  "source": "wiki",
+  "updated_at": "2026-12-21T05:21:39Z",
+  "latest_shard": "shard_pc2_w30_20261221_052136_0001.jsonl",
+  "latest_count": 58,
+  "total_shards": 1,
+  "shards": [
+    "shard_pc2_w30_20261221_052136_0001.jsonl"
+  ]
+}
