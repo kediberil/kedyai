@@ -1,0 +1,21 @@
+{
+  "worker_id": "pc2_w8",
+  "branch": "shards/pc2_w8",
+  "source": "wiki",
+  "updated_at": "2026-12-21T05:21:20Z",
+  "latest_shard": "shard_pc2_w8_20261221_052116_0002.jsonl",
+  "latest_count": 62,
+  "total_shards": 10,
+  "shards": [
+    "shard_pc2_w8_20261220_073542_0001.jsonl",
+    "shard_pc2_w8_20261220_073609_0002.jsonl",
+    "shard_pc2_w8_20261220_073637_0003.jsonl",
+    "shard_pc2_w8_20261220_073722_0005.jsonl",
+    "shard_pc2_w8_20261220_081916_0248.jsonl",
+    "shard_pc2_w8_20261220_083833_0001.jsonl",
+    "shard_pc2_w8_20261220_083902_0002.jsonl",
+    "shard_pc2_w8_20261220_083934_0003.jsonl",
+    "shard_pc2_w8_20261221_052013_0001.jsonl",
+    "shard_pc2_w8_20261221_052116_0002.jsonl"
+  ]
+}
