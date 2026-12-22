@@ -263,12 +263,21 @@ def run_master_trainer(
     total_steps = 0
     best_val_loss = float("inf")
 
+    if ckpt_path.is_file() and not tok_path.is_file():
+        raise FileNotFoundError("Checkpoint bulundu ancak tokenizer.json eksik")
     if ckpt_path.is_file() and tok_path.is_file():
         tokenizer = load_tokenizer(tok_path)
-        ckpt = torch.load(ckpt_path, map_location=device, weights_only=True)
+        ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         config = KedyConfig(**ckpt["config"])
         model = KedyLLM(config).to(device)
         model.load_state_dict(ckpt["model_state_dict"])
+        from kedyai.train import verify_tokenizer
+        verify_tokenizer(ckpt, tokenizer)
+        model.phase_states = ckpt.get("training", {}).get("phases", {})
+        progress = ckpt.get("progress", {})
+        if "shards" in progress:
+            processed_shards = set(progress["shards"])
+            seen_hashes = set(progress["hashes"])
         total_steps = int(ckpt.get("step", 0))
         best_val_loss = float(ckpt.get("best_val_loss", float("inf")))
         print(
@@ -290,7 +299,7 @@ def run_master_trainer(
             try:
                 new_items, new_shard_keys, per_worker = harvester.fetch_new_items(
                     processed_shards=processed_shards,
-                    seen_hashes=seen_hashes,
+                    seen_hashes=seen_hashes.copy(),
                 )
             except Exception as exc:
                 print(f"[Master Tarama #{poll_idx}] GitHub tarama uyarısı: {exc}", flush=True)
@@ -298,12 +307,7 @@ def run_master_trainer(
                     time.sleep(max(5.0, poll_sec))
                 continue
 
-            if new_shard_keys:
-                processed_shards.update(new_shard_keys)
-                _append_state_lines(processed_path, new_shard_keys)
-                total_shards_ingested += len(new_shard_keys)
-
-            if len(new_items) < min_items_to_train:
+            if not new_items or len(new_items) < min_items_to_train:
                 print(
                     f"[Master Tarama #{poll_idx}] Yeni işçi verisi bekleniyor "
                     f"(işlenen shard: {len(processed_shards)}, yeni öğe: {len(new_items)})...",
@@ -314,8 +318,7 @@ def run_master_trainer(
                 continue
 
             t_cycle = time.perf_counter()
-            total_ingested_items += len(new_items)
-            _append_state_lines(hashes_path, [it["id"] for it in new_items])
+            start_step = total_steps
 
             print(
                 f"\n========== MASTER EĞİTİM TURU #{trained_cycles + 1} ==========\n"
@@ -323,35 +326,8 @@ def run_master_trainer(
                 flush=True,
             )
 
-            # Yeni metinleri, Q&A çiftlerini ve günlüğü diske ekle
-            pt_blocks = [it["pretrain_text"] for it in new_items if it.get("pretrain_text")]
-            new_corpus_chunk = "\n\n".join(pt_blocks)
-            if new_corpus_chunk:
-                with open(corpus_path, "a", encoding="utf-8") as f:
-                    f.write(new_corpus_chunk + "\n\n")
-
+            new_corpus_chunk = "\n\n".join(it["pretrain_text"] for it in new_items if it.get("pretrain_text"))
             new_convs = [it["messages"] for it in new_items if it.get("messages")]
-            if new_convs:
-                with open(wiki_sft_path, "a", encoding="utf-8") as f:
-                    for msgs in new_convs:
-                        f.write(json.dumps({"messages": msgs}, ensure_ascii=False) + "\n")
-
-            now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            with open(log_path, "a", encoding="utf-8") as f:
-                for it in new_items:
-                    f.write(
-                        json.dumps(
-                            {
-                                "timestamp": now_iso,
-                                "worker_id": it.get("worker_id", "unknown"),
-                                "source": it.get("source", "unknown"),
-                                "title": it.get("title", ""),
-                                "chars": len(it.get("pretrain_text", "")),
-                            },
-                            ensure_ascii=False,
-                        )
-                        + "\n"
-                    )
 
             # İlk kez sıfırdan başlıyorsak tokenizer ve modeli oluştur
             if tokenizer is None or model is None or config is None:
@@ -430,6 +406,11 @@ def run_master_trainer(
                     )
                     total_steps += sft_steps
 
+            if total_steps == start_step:
+                raise ValueError("Eğitim adımı yok. Veriler işlenmiş olarak işaretlenmedi.")
+            processed_shards.update(new_shard_keys)
+            new_ids = [it["id"] for it in new_items]
+            seen_hashes.update(new_ids)
             best_val_loss = min(best_val_loss, sft_val_loss if sft_steps > 0 else pt_val_loss)
             save_checkpoint(
                 ckpt_path,
@@ -438,7 +419,38 @@ def run_master_trainer(
                 mode="cluster_master",
                 step=total_steps,
                 best_val_loss=best_val_loss,
+                tokenizer=tokenizer, training={"phases": getattr(model, "phase_states", {})},
+                progress={"shards": sorted(processed_shards), "hashes": sorted(seen_hashes)},
             )
+            total_ingested_items += len(new_items)
+            total_shards_ingested += len(new_shard_keys)
+            _append_state_lines(processed_path, new_shard_keys)
+            _append_state_lines(hashes_path, new_ids)
+            if new_corpus_chunk:
+                with open(corpus_path, "a", encoding="utf-8") as f:
+                    f.write(new_corpus_chunk + "\n\n")
+
+            if new_convs:
+                with open(wiki_sft_path, "a", encoding="utf-8") as f:
+                    for msgs in new_convs:
+                        f.write(json.dumps({"messages": msgs}, ensure_ascii=False) + "\n")
+
+            now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            with open(log_path, "a", encoding="utf-8") as f:
+                for it in new_items:
+                    f.write(
+                        json.dumps(
+                            {
+                                "timestamp": now_iso,
+                                "worker_id": it.get("worker_id", "unknown"),
+                                "source": it.get("source", "unknown"),
+                                "title": it.get("title", ""),
+                                "chars": len(it.get("pretrain_text", "")),
+                            },
+                            ensure_ascii=False,
+                        )
+                        + "\n"
+                    )
             trained_cycles += 1
             dt = time.perf_counter() - t_cycle
 
@@ -456,16 +468,7 @@ def run_master_trainer(
                 time.sleep(poll_sec)
 
     except KeyboardInterrupt:
-        print("\n[Master] Kullanıcı tarafından durduruldu; son ağırlıklar kaydediliyor...", flush=True)
-        if model is not None and config is not None:
-            save_checkpoint(
-                ckpt_path,
-                model,
-                config,
-                mode="cluster_master",
-                step=total_steps,
-                best_val_loss=best_val_loss,
-            )
+        print("Durduruldu. Son tamamlanan turun kaydı korundu.")
     finally:
         if syncer is not None:
             try:

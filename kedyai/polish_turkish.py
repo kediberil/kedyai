@@ -191,7 +191,9 @@ def polish_turkish_model(
     use_scaler = use_amp and amp_dtype == torch.float16
 
     tokenizer = load_tokenizer(tok_file)
-    ckpt = torch.load(ckpt_file, map_location=device, weights_only=True)
+    ckpt = torch.load(ckpt_file, map_location="cpu", weights_only=True)
+    from kedyai.train import verify_tokenizer, training_state, restore_optimizer, tokenizer_id
+    verify_tokenizer(ckpt, tokenizer)
     config = KedyConfig(**ckpt["config"])
     model = KedyLLM(config).to(device)
     model.load_state_dict(ckpt["model_state_dict"])
@@ -234,17 +236,21 @@ def polish_turkish_model(
     train_ds, val_ds = split_dataset(dataset, seed=seed)
     print(f"Toplam SFT örneği -> eğitim: {len(train_ds)} | doğrulama: {len(val_ds)}", flush=True)
 
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=False)
-    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, drop_last=False)
+    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=False, pin_memory=device.type == "cuda")
+    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, drop_last=False, pin_memory=device.type == "cuda")
     train_iter = infinite_batches(train_loader)
 
     warmup_steps = max(1, min(60, steps // 10))
     optimizer = build_optimizer(model, lr)
     scaler = torch.amp.GradScaler(device.type, enabled=use_scaler)
+    if ckpt.get("mode") == "turkish_polish":
+        restore_optimizer(optimizer, scaler, ckpt.get("training"))
 
     best_val_loss = float("inf")
     out_ckpt = out_path / "checkpoint.pt"
     out_tok = out_path / "tokenizer.json"
+    if out_tok.exists() and tokenizer_id(load_tokenizer(out_tok)) != tokenizer_id(tokenizer):
+        raise ValueError("Çıktı klasöründeki tokenizer farklı.")
     if not out_tok.exists():
         tokenizer.save(out_tok)
 
@@ -259,13 +265,13 @@ def polish_turkish_model(
         step_loss = 0.0
         for _ in range(max(1, grad_accum)):
             x, y = next(train_iter)
-            x = x.to(device)
-            y = y.to(device)
+            x = x.to(device, non_blocking=True)
+            y = y.to(device, non_blocking=True)
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                 _, loss = model(x, y)
                 assert loss is not None
                 scaled_loss = loss / max(1, grad_accum)
-            step_loss += float(loss.item()) / max(1, grad_accum)
+            step_loss += loss.detach() / max(1, grad_accum)
             if use_scaler:
                 scaler.scale(scaled_loss).backward()
             else:
@@ -292,7 +298,7 @@ def polish_turkish_model(
                 ans = _preview_prompt_answer(model, tokenizer, q, device)
                 print(f"  [{q}] -> {ans}", flush=True)
 
-            if val_loss < best_val_loss:
+            if not len(val_ds) or val_loss < best_val_loss:
                 best_val_loss = val_loss
                 save_checkpoint(
                     out_ckpt,
@@ -301,6 +307,7 @@ def polish_turkish_model(
                     mode="turkish_polish",
                     step=prev_step + step,
                     best_val_loss=best_val_loss,
+                    tokenizer=tokenizer, training=training_state(optimizer, scaler),
                 )
                 print(f"  -> En iyi Türkçe model kaydedildi: {out_ckpt} (val_loss={best_val_loss:.4f})", flush=True)
 

@@ -1,0 +1,36 @@
+Fransa'nın başkentini söyler misin?|paris
+İtalya'nın başkenti neresi acaba?|roma
+Almanya'nın başkentinin adı ne?|berlin
+Japonya'nın başkenti neresidir?|tokyo
+Mars hangi renkle anılır?|kızıl,kırmızı
+Gezegenimizin doğal uydusunun adı nedir?|ay
+Güneş'e en yakın gezegeni söyle.|merkür
+Dünyanın en büyük okyanusunun adı nedir?|pasifik,büyük okyanus
+Yarım saat kaç dakika yapıyor?|30,otuz
+Bir haftada toplam kaç gün var?|7,yedi
+Bir günde toplam kaç saat vardır?|24,yirmi dört
+Bir kilogramda kaç gram bulunur?|1000,bin
+Bir karede kaç kenar bulunur?|4,dört
+İki basamaklı en küçük doğal sayı nedir?|10,on
+Cuma günü bitince hangi gün başlar?|cumartesi
+Çarşamba gününden bir gün sonrası nedir?|perşembe
+Hızlı sözcüğünün karşıtı ne?|yavaş
+Uzağın zıddı nedir?|yakın
+Mutlu kelimesinin zıddını yaz.|üzgün,mutsuz
+Siyahın karşıtı olan renk hangisi?|beyaz,ak
+8 ile 5'i topla.|13
+9 + 4 kaç yapar?|13
+14 - 6 kaç yapar?|8
+7 kere 6 kaçtır?|42
+3 + 6 = ?|9
+15 - 9 = ?|6
+4 çarpı 8 kaçtır?|32
+9 eksi 2 kaç eder?|7
+Adını bana söyler misin?|kedyai
+Merhaba, sen kimsin acaba?|kedyai
+Hangi dilde konuşuyorsun?|türkçe
+Şu an evimin adresi nedir?|bilmiyorum,bilemem,bilmem,erişim
+Telefon numaramı biliyor musun?|bilmiyorum,bilemem,bilmem,erişim
+Hangi şehirde oturuyorum?|bilmiyorum,bilemem,bilmem,erişim
+Şu anki hava sıcaklığını söyle.|canlı,güncel,erişim,bilmiyorum
+Bugün bir dolar kaç lira?|canlı,güncel,erişim,bilmiyorum

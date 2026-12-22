@@ -410,14 +410,18 @@ def _train_phase(
 
     grad_accum = max(1, int(grad_accum))
     train_ds, val_ds = split_dataset(dataset, seed=seed)
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=False)
-    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, drop_last=False)
+    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=False, pin_memory=device.type == "cuda")
+    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, drop_last=False, pin_memory=device.type == "cuda")
     train_iter = infinite_batches(train_loader)
 
     warmup_steps = max(1, min(20, steps // 10))
     optimizer = build_optimizer(model, lr)
     scaler = torch.amp.GradScaler(device.type, enabled=use_scaler)
-
+    from kedyai.train import restore_optimizer, training_state
+    key = "pretrain" if isinstance(dataset, PretrainDataset) else "sft"
+    if not hasattr(model, "phase_states"):
+        model.phase_states = {}
+    restore_optimizer(optimizer, scaler, model.phase_states.pop(key, None))
     model.train()
     last_loss = 0.0
     for step in range(1, steps + 1):
@@ -430,15 +434,15 @@ def _train_phase(
 
         for _ in range(grad_accum):
             x, y = next(train_iter)
-            x = x.to(device)
-            y = y.to(device)
+            x = x.to(device, non_blocking=True)
+            y = y.to(device, non_blocking=True)
 
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                 _, loss = model(x, y)
                 assert loss is not None
                 scaled_loss = loss / grad_accum
 
-            step_loss += float(loss.item()) / grad_accum
+            step_loss += loss.detach() / grad_accum
             if use_scaler:
                 scaler.scale(scaled_loss).backward()
             else:
@@ -455,7 +459,13 @@ def _train_phase(
             optimizer.step()
 
     val_loss = evaluate(model, val_loader, device, use_amp, amp_dtype, max_batches=10)
-    return last_loss, val_loss
+    state = training_state(optimizer, scaler)
+    for params in state["optimizer"]["state"].values():
+        for name, value in params.items():
+            if torch.is_tensor(value):
+                params[name] = value.cpu()
+    model.phase_states[key] = state
+    return float(last_loss), val_loss
 
 
 @torch.no_grad()
@@ -606,9 +616,11 @@ def run_continuous_learning(
     total_steps = 0
     best_val_loss = float("inf")
 
+    if ckpt_path.is_file() and not tok_path.is_file():
+        raise FileNotFoundError("Checkpoint bulundu ancak tokenizer.json eksik")
     if ckpt_path.exists() and tok_path.exists():
         tokenizer = load_tokenizer(tok_path)
-        ckpt = torch.load(ckpt_path, map_location=device, weights_only=True)
+        ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         config = KedyConfig(**ckpt["config"])
         if config.vocab_size != tokenizer.vocab_size:
             raise ValueError(
@@ -616,6 +628,11 @@ def run_continuous_learning(
             )
         model = KedyLLM(config).to(device)
         model.load_state_dict(ckpt["model_state_dict"])
+        from kedyai.train import verify_tokenizer
+        verify_tokenizer(ckpt, tokenizer)
+        model.phase_states = ckpt.get("training", {}).get("phases", {})
+        if "titles" in ckpt.get("progress", {}):
+            learned_titles = set(ckpt["progress"]["titles"])
         total_steps = int(ckpt.get("step", 0))
         best_val_loss = float(ckpt.get("best_val_loss", float("inf")))
         print(
@@ -665,7 +682,8 @@ def run_continuous_learning(
             print(f"Vikipedi'den {len(articles)} yeni makale çekildi:", flush=True)
             print("  " + ", ".join(titles[:8]) + (" ..." if len(titles) > 8 else ""), flush=True)
 
-            new_corpus_chunk, new_qa_records = _append_articles_to_disk(articles, round_idx)
+            new_corpus_chunk = "\n\n".join(f"{a['title']}\n{a['text']}" for a in articles)
+            new_qa_records = build_wiki_qa_records(articles, system_prompt=DEFAULT_SYSTEM)
 
             # İsteğe bağlı canlı açık kaynak kod akışı (StarCoderData, 0 GB disk!)
             code_snippets: list[dict] = []
@@ -751,7 +769,7 @@ def run_continuous_learning(
             total_steps += pretrain_steps
 
             # 2) Dengeli Sohbet + Türkçe Kodlama + Vikipedi Soru-Cevap SFT
-            all_wiki_convs = _load_jsonl_messages(wiki_sft_path)
+            all_wiki_convs = _load_jsonl_messages(wiki_sft_path) + [r["messages"] for r in new_qa_records]
             recent_wiki_convs = all_wiki_convs[-max(40, len(new_qa_records)) :]
             if len(all_wiki_convs) > len(recent_wiki_convs):
                 older_pool = all_wiki_convs[: -len(recent_wiki_convs)]
@@ -781,7 +799,11 @@ def run_continuous_learning(
 
             # Her tur sonunda atomik olarak kaydet (GitHubAutoSync anında yakalar!)
             best_val_loss = min(best_val_loss, sft_val_loss if sft_steps > 0 else pt_val_loss)
-            save_checkpoint(ckpt_path, model, config, mode="wiki_continuous", step=total_steps, best_val_loss=best_val_loss)
+            save_checkpoint(ckpt_path, model, config, mode="wiki_continuous", step=total_steps,
+                            best_val_loss=best_val_loss, tokenizer=tokenizer,
+                            training={"phases": getattr(model, "phase_states", {})},
+                            progress={"titles": sorted(learned_titles)})
+            _append_articles_to_disk(articles, round_idx)
 
             sample_title = titles[0]
             greet_preview = _preview_prompt_answer(model, tokenizer, "Merhaba!", device)
@@ -812,10 +834,7 @@ def run_continuous_learning(
                 time.sleep(sleep_sec)
 
     except KeyboardInterrupt:
-        print("\n[Bilgi] Kullanıcı tarafından durduruldu! Son ağırlıklar güvenle kaydediliyor...", flush=True)
-        if model is not None and config is not None:
-            save_checkpoint(ckpt_path, model, config, mode="wiki_continuous", step=total_steps, best_val_loss=best_val_loss)
-            print(f"  -> Güvenle kaydedildi: {ckpt_path}", flush=True)
+        print("Durduruldu. Son tamamlanan turun kaydı korundu.")
 
     return {
         "completed_rounds": completed_rounds,

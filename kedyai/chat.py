@@ -97,7 +97,9 @@ def load_model_and_tokenizer(
     device: torch.device,
 ):
     tokenizer = load_tokenizer(tokenizer_path)
-    ckpt = torch.load(Path(checkpoint_path), map_location=device, weights_only=True)
+    ckpt = torch.load(Path(checkpoint_path), map_location="cpu", weights_only=True)
+    from kedyai.train import verify_tokenizer
+    verify_tokenizer(ckpt, tokenizer)
     config = KedyConfig(**ckpt["config"])
     model = KedyLLM(config).to(device)
     model.load_state_dict(ckpt["model_state_dict"])

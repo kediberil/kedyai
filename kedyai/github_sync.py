@@ -104,6 +104,8 @@ class GitHubAutoSync:
         files: list[Path] = [best_ckpt]
         # Tokenizer ve sürekli öğrenme durum dosyalarını da ekle (oturumlar arası devam için)
         for extra_name, max_mb in (
+            ("processed_shards.txt", 20.0),
+            ("seen_hashes.txt", 25.0),
             ("tokenizer.json", 20.0),
             ("learned_articles.jsonl", 20.0),
             ("wiki_sft.jsonl", 25.0),
@@ -309,7 +311,8 @@ class GitHubAutoSync:
                     sync_info = {}
 
             # Branch içindeki mevcut dosyaları hedef klasöre kopyala
-            for fname in ("checkpoint.pt", "tokenizer.json", "learned_articles.jsonl", "wiki_sft.jsonl"):
+            for fname in ("checkpoint.pt", "tokenizer.json", "learned_articles.jsonl",
+                          "wiki_sft.jsonl", "processed_shards.txt", "seen_hashes.txt"):
                 src = stage / fname
                 if src.is_file():
                     shutil.copy2(src, dest / fname)
